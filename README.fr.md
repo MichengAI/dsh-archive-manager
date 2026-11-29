@@ -16,7 +16,7 @@
   [![Paquet npm](https://img.shields.io/npm/v/%40michengai%2Fdsh-archive-manager.svg?label=npm%20package)](https://www.npmjs.com/package/@michengai/dsh-archive-manager)
   [![Téléchargements npm](https://img.shields.io/npm/dt/%40michengai%2Fdsh-archive-manager.svg?label=npm%20downloads)](https://www.npmjs.com/package/@michengai/dsh-archive-manager)
   [![DSH Web Plugin](https://img.shields.io/badge/DSH%20Web-Plugin-0f766e.svg)](https://github.com/MichengAI/dsh-archive-manager)
-  [![Compatible DSH jusqu'à 0.2.3-alpha.2](https://img.shields.io/badge/DSH-up%20to%200.2.3--alpha.3-2563eb.svg)](#installation)
+  [![Compatible DSH jusqu'à 0.2.3-alpha.3](https://img.shields.io/badge/DSH-up%20to%200.2.3--alpha.3-2563eb.svg)](#installation)
 </div>
 
 > DSH Archive Manager est un plugin maintenu par la communauté pour DeepSeek Harness (DSH), et n'est pas un produit officiel de DeepSeek AI.

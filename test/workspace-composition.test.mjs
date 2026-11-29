@@ -32,9 +32,12 @@ window.__ModuleLoader__ = { load: ({ id, factory }) => factories.set(id, factory
 async function load(id, path = join(dirname(require.resolve(`${id}/package.json`)), "lib", "client.js")) {
 	await import(pathToFileURL(path).href);
 	return factories.get(id)((name) => {
-		// 0.2.3-alpha.3 起官方客户端包开始从 `<pkg>/client` 引入；真实 dsh-client-modules 以 stripClientSuffix 对齐裸包。
-		const normalized = name.endsWith("/client") ? name.slice(0, -"/client".length) : name;
-		if (statics[name] ?? statics[normalized]) return statics[name] ?? statics[normalized];
+		if (statics[name]) return statics[name];
+		// 0.2.3-alpha.3 起官方客户端包开始从 `<pkg>/client` 引入；仅允许宿主包对齐裸包，防止插件误引入 `/client` 导致老宿主失效。
+		if (id.startsWith("@deepseek-ai/") && name.startsWith("@deepseek-ai/") && name.endsWith("/client")) {
+			const normalized = name.slice(0, -"/client".length);
+			if (statics[normalized]) return statics[normalized];
+		}
 		throw new Error(`缺少静态模块 ${name}`);
 	});
 }
@@ -46,6 +49,8 @@ statics["@deepseek-ai/dsh-client-ui-slots"] = slotsManifest.exports?.["./client"
 const renderer = await load("@deepseek-ai/dsh-client-ui-renderer");
 const SlotRegistry = renderer.SlotRegistry ?? store.exports.SlotRegistry;
 const official = await load("@deepseek-ai/dsh-client-ui-workspace");
+const clientBundleCode = await readFile(new URL("../lib/client.js", import.meta.url), "utf8");
+assert.equal(/@deepseek-ai\/[^"'\s]+\/client/.test(clientBundleCode), false, "插件客户端产物不得引用 @deepseek-ai/*/client 子路径以保持老宿主兼容");
 const archive = await load("@michengai/dsh-archive-manager", fileURLToPath(new URL("../lib/client.js", import.meta.url)));
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const source = (state) => ({ getSnapshot: () => state, subscribe: () => () => {} });

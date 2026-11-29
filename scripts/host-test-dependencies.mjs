@@ -1,5 +1,42 @@
 // 同代宿主的依赖范围允许后续版本；隔离验收固定传递依赖，避免宿主混版。
 // 覆盖仍支持的 0.2.2 RC 及 0.2.3。
+export function cordisTestDependencies(cordisVersion) {
+	const bundles = {
+		"4.1.0": {
+			"@deepseek-ai/cordis": "4.1.0",
+			"@deepseek-ai/schemastery": "3.19.0",
+			"@deepseek-ai/cordis-plugin-group": "1.1.0",
+			"@deepseek-ai/cordis-plugin-hmr": "1.1.0",
+			"@deepseek-ai/cordis-plugin-include": "1.1.0",
+			"@deepseek-ai/cordis-plugin-loader": "1.1.0",
+			"@deepseek-ai/cordis-plugin-timer": "1.2.0",
+		},
+		"4.2.0-alpha.1": {
+			"@deepseek-ai/cordis": "4.2.0-alpha.1",
+			"@deepseek-ai/schemastery": "3.20.0-alpha.1",
+			"@deepseek-ai/cordis-plugin-group": "1.2.0-alpha.1",
+			"@deepseek-ai/cordis-plugin-hmr": "1.2.0-alpha.1",
+			"@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.1",
+			"@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.1",
+			"@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.1",
+		},
+		"4.2.0-alpha.2": {
+			"@deepseek-ai/cordis": "4.2.0-alpha.2",
+			"@deepseek-ai/schemastery": "3.20.0-alpha.2",
+			"@deepseek-ai/cordis-plugin-group": "1.2.0-alpha.2",
+			"@deepseek-ai/cordis-plugin-hmr": "1.2.0-alpha.2",
+			"@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.2",
+			"@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.2",
+			"@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.2",
+		},
+	};
+	const bundle = bundles[cordisVersion];
+	if (!bundle) {
+		throw new Error(`未登记的 Cordis 测试基线版本：${cordisVersion}`);
+	}
+	return { ...bundle };
+}
+
 export function hostTestOverrides(version) {
 	// 支持范围：0.2.2 的全部 RC（0.2.2-rc.1 ～ 0.2.2-rc.5）与 0.2.3。
 	const supported = [

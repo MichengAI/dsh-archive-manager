@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { hostTestOverrides } from "./host-test-dependencies.mjs";
+import { cordisTestDependencies, hostTestOverrides } from "./host-test-dependencies.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const isolated = await mkdtemp(join(tmpdir(), "dsh-am-latest-compat-"));
@@ -24,25 +24,7 @@ try {
 		"session", "session-persistence", "session-persistence-jsonl", "session-format-catalog", "session-format-v3-to-v4", "session-query", "session-projection", "session-projection-cache", "workspace", "spill-local", "typert-protocol", "typert-registry"
 	].map((name) => [`@deepseek-ai/dsh-${name}`, version]));
 	const cordisVersion = manifest.devDependencies["@deepseek-ai/cordis"];
-	dependencies["@deepseek-ai/cordis"] = cordisVersion;
-	const isCordis42Alpha2 = cordisVersion === "4.2.0-alpha.2";
-	const isCordis42 = cordisVersion.startsWith("4.2");
-	dependencies["@deepseek-ai/schemastery"] = isCordis42Alpha2 ? "3.20.0-alpha.2" : (isCordis42 ? "3.20.0-alpha.1" : "3.19.0");
-	const cordisPluginAlpha = isCordis42Alpha2 ? "alpha.2" : "alpha.1";
-	const cordisPlugins = isCordis42 ? {
-		"@deepseek-ai/cordis-plugin-group": `1.2.0-${cordisPluginAlpha}`,
-		"@deepseek-ai/cordis-plugin-hmr": `1.2.0-${cordisPluginAlpha}`,
-		"@deepseek-ai/cordis-plugin-include": `1.2.0-${cordisPluginAlpha}`,
-		"@deepseek-ai/cordis-plugin-loader": `1.2.0-${cordisPluginAlpha}`,
-		"@deepseek-ai/cordis-plugin-timer": `1.3.0-${cordisPluginAlpha}`,
-	} : {
-		"@deepseek-ai/cordis-plugin-group": "1.1.0",
-		"@deepseek-ai/cordis-plugin-hmr": "1.1.0",
-		"@deepseek-ai/cordis-plugin-include": "1.1.0",
-		"@deepseek-ai/cordis-plugin-loader": "1.1.0",
-		"@deepseek-ai/cordis-plugin-timer": "1.2.0",
-	};
-	Object.assign(dependencies, cordisPlugins);
+	Object.assign(dependencies, cordisTestDependencies(cordisVersion));
 	await writeFile(join(isolated, "package.json"), JSON.stringify({ private: true, type: "module", dependencies, overrides: hostTestOverrides(version) }), "utf8");
 	await cp(join(root, "lib"), join(isolated, "lib"), { recursive: true });
 	await mkdir(join(isolated, "test", "fixtures"), { recursive: true });

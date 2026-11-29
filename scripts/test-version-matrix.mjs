@@ -4,43 +4,20 @@ import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { hostTestOverrides } from "./host-test-dependencies.mjs";
+import { cordisTestDependencies, hostTestOverrides } from "./host-test-dependencies.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 // 支持范围：0.2.2 全系列全部 RC（0.2.2-rc.1 ～ 0.2.2-rc.5）与 0.2.3。
 const profiles = [
-	{ version: "0.2.2-rc.1", cordis: "4.1.0", schemastery: "3.19.0", latest: true },
-	{ version: "0.2.2-rc.2", cordis: "4.1.0", schemastery: "3.19.0", latest: true },
-	{ version: "0.2.2-rc.3", cordis: "4.1.0", schemastery: "3.19.0", latest: true },
-	{ version: "0.2.2-rc.4", cordis: "4.1.0", schemastery: "3.19.0", latest: true },
-	{ version: "0.2.2-rc.5", cordis: "4.1.0", schemastery: "3.19.0", latest: true },
-	{ version: "0.2.3-alpha.2", cordis: "4.2.0-alpha.1", schemastery: "3.20.0-alpha.1", latest: true },
-	{ version: "0.2.3-alpha.3", cordis: "4.2.0-alpha.2", schemastery: "3.20.0-alpha.2", latest: true },
+	{ version: "0.2.2-rc.1", cordis: "4.1.0", latest: true },
+	{ version: "0.2.2-rc.2", cordis: "4.1.0", latest: true },
+	{ version: "0.2.2-rc.3", cordis: "4.1.0", latest: true },
+	{ version: "0.2.2-rc.4", cordis: "4.1.0", latest: true },
+	{ version: "0.2.2-rc.5", cordis: "4.1.0", latest: true },
+	{ version: "0.2.3-alpha.2", cordis: "4.2.0-alpha.1", latest: true },
+	{ version: "0.2.3-alpha.3", cordis: "4.2.0-alpha.2", latest: true },
 ];
-const cordisPlugins = {
-	"4.1.0": {
-		"@deepseek-ai/cordis-plugin-group": "1.1.0",
-		"@deepseek-ai/cordis-plugin-hmr": "1.1.0",
-		"@deepseek-ai/cordis-plugin-include": "1.1.0",
-		"@deepseek-ai/cordis-plugin-loader": "1.1.0",
-		"@deepseek-ai/cordis-plugin-timer": "1.2.0",
-	},
-	"4.2.0-alpha.1": {
-		"@deepseek-ai/cordis-plugin-group": "1.2.0-alpha.1",
-		"@deepseek-ai/cordis-plugin-hmr": "1.2.0-alpha.1",
-		"@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.1",
-		"@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.1",
-		"@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.1",
-	},
-	"4.2.0-alpha.2": {
-		"@deepseek-ai/cordis-plugin-group": "1.2.0-alpha.2",
-		"@deepseek-ai/cordis-plugin-hmr": "1.2.0-alpha.2",
-		"@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.2",
-		"@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.2",
-		"@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.2",
-	},
-};
 const npm = process.platform === "win32" ? process.execPath : "npm";
 const npmPrefix = process.platform === "win32" ? [join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")] : [];
 const testNames = (await readdir(join(root, "test"))).filter((name) => name.endsWith(".test.mjs"));
@@ -69,9 +46,7 @@ for (const profile of profiles) {
 			if (name === "@deepseek-ai/dsh-error" && profile.version === "0.2.2-rc.1") continue;
 			dependencies[name] = name.startsWith("@deepseek-ai/dsh-") ? profile.version : pinned;
 		}
-		dependencies["@deepseek-ai/cordis"] = profile.cordis;
-		dependencies["@deepseek-ai/schemastery"] = profile.schemastery;
-		Object.assign(dependencies, cordisPlugins[profile.cordis]);
+		Object.assign(dependencies, cordisTestDependencies(profile.cordis));
 		for (const name of ["api-session-controller", "session-persistence-jsonl", "session-query", "session-title", "storage-json"]) dependencies[`@deepseek-ai/dsh-${name}`] = profile.version;
 		await writeFile(join(isolated, "package.json"), JSON.stringify({ private: true, type: "module", dependencies, overrides: hostTestOverrides(profile.version) }), "utf8");
 		await run(npm, [...npmPrefix, "install", "--ignore-scripts", "--no-audit", "--no-fund"], isolated);
