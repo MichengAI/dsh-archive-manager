@@ -753,3 +753,47 @@ test("生命周期拦截：宿主缺少 sessionController.resolveAgent 时不擅
 		await rm(tempDir, { recursive: true, force: true }).catch(() => {});
 	}
 });
+
+test("生命周期拦截：旁路（side）活跃会话拒绝跨工作区移动且不释放句柄", async () => {
+	const sessionId = "session-side-1";
+	let disposed = false;
+	const header = { id: sessionId, origin: "side", cwd: "D:\\ws-source", version: 4 };
+	const mockAgent = {
+		id: sessionId,
+		busy: false,
+		status: "idle",
+		session: { id: sessionId, running: false, status: "idle", header },
+	};
+	const agentsStore = new Map([[sessionId, mockAgent]]);
+	const agentsService = {
+		get: (id) => agentsStore.get(id),
+		resume: async () => ({
+			agent: mockAgent,
+			dispose: async () => { disposed = true; },
+		}),
+	};
+	const uninstallLifecycle = installSessionLifecycle({ agents: agentsService });
+	try {
+		await agentsService.resume({ resumeSessionId: sessionId });
+		const { withReleasedSession } = await import("../src/session-lifecycle.js");
+		let moved = false;
+		await assert.rejects(
+			() => withReleasedSession(
+				{
+					agents: agentsService,
+					sessions: { get: () => mockAgent.session },
+					sessionController: { resolveAgent: async () => ({ agent: mockAgent }) },
+				},
+				sessionId,
+				async () => {
+					moved = true;
+				}
+			),
+			/旁路.*不支持跨工作区移动/
+		);
+		assert.equal(moved, false);
+		assert.equal(disposed, false, "旁路会话被拒时不得调用 handle.dispose()");
+	} finally {
+		uninstallLifecycle();
+	}
+});

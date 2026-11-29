@@ -10,6 +10,7 @@ export function hostTestOverrides(version) {
 		"0.2.2-rc.5",
 		"0.2.3-alpha.1",
 		"0.2.3-alpha.2",
+		"0.2.3-alpha.3",
 	];
 	if (!supported.includes(version)) return {};
 	const names = [

@@ -40,6 +40,20 @@ test("会话跨工作区移动：入参非法与特殊会话类型前置准入�
 		/子代理.*不支持跨工作区移动/
 	);
 
+	// 旁路（side）会话禁止跨工作区移动
+	const mockSideRegistry = {
+		list: () => [{ id: "ws-2", path: "D:\\ws-2", sessionIds: [] }],
+		readSessionHeader: async () => ({ id: "s-side", origin: "side", cwd: "D:\\ws-1" }),
+	};
+	const sideCtx = {
+		workspaceRegistry: mockSideRegistry,
+		sessions: { get: () => undefined },
+	};
+	await assert.rejects(
+		() => moveSessionToWorkspace(sideCtx, "s-side", "ws-2"),
+		/旁路.*不支持跨工作区移动/
+	);
+
 	// 活跃会话拒绝移动（避免写损坏与破坏运行时执行环境）
 	const mockLiveRegistry = {
 		list: () => [{ id: "ws-2", path: "D:\\ws-2", sessionIds: [] }],

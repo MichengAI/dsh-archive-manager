@@ -206,6 +206,9 @@ export async function withReleasedSession<T>(
 	if (header?.origin === "subagent" || (Number(header?.delegationDepth) || 0) > 0) {
 		throw new Error("子代理（subagent）会话不支持跨工作区移动。");
 	}
+	if (header?.origin === "side") {
+		throw new Error("旁路（side）会话不支持跨工作区移动。");
+	}
 
 	runtime.moving.add(sessionId);
 	let failure: unknown = undefined;

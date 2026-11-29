@@ -271,12 +271,13 @@ test("active archive refusals expose their activity kinds", () => {
 	assert.equal(t.activeSessionActivity(new Error("archive failed")), undefined);
 });
 
-test("工作区归档与官方侧栏一致：保留 IM 与定时任务，排除子代理、空白和已归档会话", () => {
+test("工作区归档与官方侧栏一致：保留 IM 与定时任务，排除子代理、旁路、空白和已归档会话", () => {
 	const archived = new Set(["archived-1"]);
 	const sessionMap = {
 		"normal-1": { origin: "chat", blank: false },
 		"blank-1": { origin: "chat", blank: true },
 		"subagent-1": { origin: "subagent", blank: false },
+		"side-1": { origin: "side", blank: false },
 		"im-origin-1": { origin: "im", blank: false },
 		"im:weixin_123": { origin: "chat", blank: false },
 		"dsh-automation-session-456": { origin: "chat", blank: false }
@@ -285,6 +286,7 @@ test("工作区归档与官方侧栏一致：保留 IM 与定时任务，排除�
 	assert.equal(t.isWorkspaceTaskCandidate("blank-1", sessionMap, archived), false);
 	assert.equal(t.isWorkspaceTaskCandidate("archived-1", sessionMap, archived), false);
 	assert.equal(t.isWorkspaceTaskCandidate("subagent-1", sessionMap, archived), false);
+	assert.equal(t.isWorkspaceTaskCandidate("side-1", sessionMap, archived), false, "旁路（side）会话不是主侧栏行");
 	assert.equal(t.isWorkspaceTaskCandidate("im-origin-1", sessionMap, archived), true, "IM 会话不再排除");
 	assert.equal(t.isWorkspaceTaskCandidate("im:weixin_123", sessionMap, archived), true, "IM 渠道会话不再排除");
 	assert.equal(t.isWorkspaceTaskCandidate("dsh-automation-session-456", sessionMap, archived), true, "定时任务不再排除");
@@ -467,14 +469,14 @@ test("manifest keeps one DSH peer range; obsolete client-store and client-runtim
 	assert.ok(dshPeerRanges.length > 0);
 	assert.equal(new Set(dshPeerRanges).size, 1);
 	assert.equal(dshPeerRanges[0], ">=0.2.2-rc.1 <0.3.0-0");
-	for (const version of ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.2.3-alpha.1", "0.2.3-alpha.2", "0.2.9"]) {
+	for (const version of ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.2.3-alpha.1", "0.2.3-alpha.2", "0.2.3-alpha.3", "0.2.9"]) {
 		assert.ok(semver.satisfies(version, dshPeerRanges[0], { includePrerelease: true }), `peer 范围必须接纳 0.2.2 代际版本 ${version}`);
 	}
 	for (const version of ["0.1.0-rc.8", "0.1.1-rc.2", "0.1.2-rc.1", "0.1.5-rc.1", "0.1.5-rc.2", "0.1.5-rc.3", "0.1.6-alpha.1", "0.1.6-alpha.2", "0.1.7-alpha.1", "0.1.7-rc.1", "0.1.7-rc.2", "0.2.0-rc.1", "0.2.0-rc.2", "0.2.1-rc.1", "0.2.1-rc.5", "0.2.0-alpha.1", "0.3.0-alpha.1", "0.3.0-rc.1", "0.3.0", "1.0.0"]) {
 		assert.equal(semver.satisfies(version, dshPeerRanges[0], { includePrerelease: true }), false, `不接纳超出 0.2 代际版本 ${version}`);
 	}
 	assert.ok(dshDevelopmentVersions.length > 0);
-	assert.deepEqual([...new Set(dshDevelopmentVersions)], ["0.2.3-alpha.2"]);
+	assert.deepEqual([...new Set(dshDevelopmentVersions)], ["0.2.3-alpha.3"]);
 	assert.equal(PACKAGE_MANIFEST.peerDependencies?.["@deepseek-ai/dsh-client-store"], undefined);
 	assert.equal(PACKAGE_MANIFEST.peerDependenciesMeta?.["@deepseek-ai/dsh-client-store"], undefined);
 	assert.equal(PACKAGE_MANIFEST.peerDependenciesMeta?.["@deepseek-ai/dsh-client-runtime"], undefined);
@@ -563,18 +565,19 @@ test("deriveArchivedGroups: 按工作区分组，重名工作区使用不同 key
 		s1: summary("s1"),
 		s2: summary("s2"),
 		s3: summary("s3"),
-		sub: summary("sub", { origin: "subagent", parentId: "s1" })
+		sub: summary("sub", { origin: "subagent", parentId: "s1" }),
+		side: summary("side", { origin: "side", parentId: "s1" })
 	};
 	// 两个工作区同名 proj-a：title 相同但 workspaceId 不同。
 	const items = [
 		{ workspaceId: "w1", title: "proj-a", sessionIds: ["s1"] },
 		{ workspaceId: "w2", title: "proj-a", sessionIds: ["s2"] }
 	];
-	const groups = t.deriveArchivedGroups(byId, items, ["s1", "s2", "s3", "sub"], "未分组");
+	const groups = t.deriveArchivedGroups(byId, items, ["s1", "s2", "s3", "sub", "side"], "未分组");
 	assert.deepEqual(groups.map((g) => g.key), ["w1", "w2", "__ungrouped__"]);
 	assert.deepEqual(groups.map((g) => g.title), ["proj-a", "proj-a", "未分组"]);
 	assert.deepEqual(groups[0].sessions.map((s) => s.id), ["s1"]);
-	assert.deepEqual(groups[2].sessions.map((s) => s.id), ["s3"], "subagent 不进设置页列表");
+	assert.deepEqual(groups[2].sessions.map((s) => s.id), ["s3"], "subagent 与 side 不进设置页列表");
 	const keys = new Set(groups.map((g) => g.key));
 	assert.equal(keys.size, groups.length, "分组 key 不得重复");
 });
@@ -711,9 +714,9 @@ test("选择栏保留全选语义和操作回调，忙碌时禁用所有操作",
 	assert.ok(busy.filter(el => el.type === "button" || typeof el.type === "function").every(el => el.props.disabled));
 });
 
-test("未归档列表排除已归档、子代理和空白占位，保留跨项目与未分组会话", () => {
+test("未归档列表排除已归档、子代理、旁路和空白占位，保留跨项目与未分组会话", () => {
 	const byId = Object.fromEntries([
-		summary("a"), summary("b"), summary("loose"), summary("old"), summary("child", {origin:"subagent"}), summary("blank", {blank:true})
+		summary("a"), summary("b"), summary("loose"), summary("old"), summary("child", {origin:"subagent"}), summary("side-conv", {origin:"side"}), summary("blank", {blank:true})
 	].map(item => [item.id, item]));
 	assert.deepEqual(t.unarchivedSessionIds(byId, ["old"]), ["a", "b", "loose"]);
 });

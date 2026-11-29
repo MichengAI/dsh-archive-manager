@@ -12,7 +12,7 @@ import { createSessionOrganizer } from "../src/archive-organizer.ts";
 
 const require = createRequire(import.meta.url);
 const statics = {};
-for (const id of ["react", "react/jsx-runtime", "react-dom", "react-dom/client", "@deepseek-ai/cordis", "@deepseek-ai/dsh-client-ui-slots"]) statics[id] = await import(id);
+for (const id of ["react", "react/jsx-runtime", "react-dom", "react-dom/client", "@deepseek-ai/cordis"]) statics[id] = await import(id);
 const store = await loadClientStore();
 statics[store.id] = store.exports;
 statics["@deepseek-ai/dsh-client-ui-primitives"] = new Proxy({}, { get: () => () => null });
@@ -32,10 +32,17 @@ window.__ModuleLoader__ = { load: ({ id, factory }) => factories.set(id, factory
 async function load(id, path = join(dirname(require.resolve(`${id}/package.json`)), "lib", "client.js")) {
 	await import(pathToFileURL(path).href);
 	return factories.get(id)((name) => {
-		if (statics[name]) return statics[name];
+		// 0.2.3-alpha.3 起官方客户端包开始从 `<pkg>/client` 引入；真实 dsh-client-modules 以 stripClientSuffix 对齐裸包。
+		const normalized = name.endsWith("/client") ? name.slice(0, -"/client".length) : name;
+		if (statics[name] ?? statics[normalized]) return statics[name] ?? statics[normalized];
 		throw new Error(`缺少静态模块 ${name}`);
 	});
 }
+// 0.2.3-alpha.3 起 dsh-client-ui-slots 拆出 `./client` 走 __ModuleLoader__，旧版本由包根直接导出。
+const slotsManifest = JSON.parse(await readFile(require.resolve("@deepseek-ai/dsh-client-ui-slots/package.json"), "utf8"));
+statics["@deepseek-ai/dsh-client-ui-slots"] = slotsManifest.exports?.["./client"] !== undefined
+	? await load("@deepseek-ai/dsh-client-ui-slots")
+	: await import("@deepseek-ai/dsh-client-ui-slots");
 const renderer = await load("@deepseek-ai/dsh-client-ui-renderer");
 const SlotRegistry = renderer.SlotRegistry ?? store.exports.SlotRegistry;
 const official = await load("@deepseek-ai/dsh-client-ui-workspace");

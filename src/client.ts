@@ -1716,9 +1716,13 @@ export function startArchiveClient(require: HostRequire) {
 			const detail = reason instanceof Error ? reason.message : String(reason);
 			return t("archives.forkFailed", { detail });
 		}
+		/** 判断会话来源是否属于侧栏与归档整理均应隐藏的附属会话（子代理或旁路会话）。 */
+		function isHiddenSessionOrigin(origin: string | undefined): boolean {
+			return origin === "subagent" || origin === "side";
+		}
 		/**
 		 * 判断会话是否属于当前工作区主任务侧栏的候选。
-		 * 与官方 `sessionVisible` 对齐：排除已归档、子代理、未开始的空白占位和缺失摘要。
+		 * 与官方 `sessionVisible` 对齐：排除已归档、子代理与旁路会话、未开始的空白占位和缺失摘要。
 		 * IM 渠道与定时任务不再排除，这两类会话会随对应插件放开进入主侧栏。
 		 */
 		function isWorkspaceTaskCandidate(id: string, sessionMap: Record<string, { origin?: string; blank?: boolean }> | undefined, archived: Set<string>): boolean {
@@ -1726,8 +1730,8 @@ export function startArchiveClient(require: HostRequire) {
 			// 侧栏只渲染有摘要的会话；缺失摘要的 ID 不属于“所见”，不能参与批量归档。
 			const summary = sessionMap?.[id];
 			if (summary === undefined) return false;
-			// 子代理不是主任务会话，官方侧栏也不渲染。
-			if (summary.origin === "subagent") return false;
+			// 子代理与旁路（side）会话不是主任务侧栏行，官方侧栏也不渲染。
+			if (isHiddenSessionOrigin(summary.origin)) return false;
 			// 排除未发生对话的空白占位会话（原生侧栏默认隐藏）。
 			if (summary.blank) return false;
 			return true;
@@ -2425,10 +2429,10 @@ export function startArchiveClient(require: HostRequire) {
 			};
 			return { kind: "notice", message: t("archives.deleteSuccess", { n: deleted }) };
 		}
-		/** 普通非空用户会话可归档；子代理与空占位会话不进入整理列表。 */
+		/** 普通非空用户会话可归档；子代理、旁路与空占位会话不进入整理列表。 */
 		function unarchivedSessionIds(byId: Record<string, ClientSession>, archivedSessionIds: readonly string[]) {
 			const archived = new Set(archivedSessionIds);
-			return Object.values(byId).filter((session) => session.origin !== "subagent" && !session.blank && !archived.has(session.id)).map((session) => session.id);
+			return Object.values(byId).filter((session) => !isHiddenSessionOrigin(session.origin) && !session.blank && !archived.has(session.id)).map((session) => session.id);
 		}
 		/**
 		* 设置页归档分组派生：按工作区分组，组 key 用 workspaceId（上游允许
@@ -2450,7 +2454,7 @@ export function startArchiveClient(require: HostRequire) {
 			const ungrouped: ClientSession[] = [];
 			for (const id of archivedSessionIds) {
 				const session = byId[id];
-				if (session === void 0 || session.origin === "subagent") continue;
+				if (session === void 0 || isHiddenSessionOrigin(session.origin)) continue;
 				const group = byWorkspace.find((workspace) => workspace.ids?.has(id));
 				(group === void 0 ? ungrouped : group.sessions).push(session);
 			}

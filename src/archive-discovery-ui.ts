@@ -143,7 +143,7 @@ export const discoveryCss = [
   ".dsham_dateGrid{display:grid;grid-template-columns:repeat(7,1fr);row-gap:2px}",
   ".dsham_dateWeekday{font-size:11px;color:var(--dsw-alias-label-tertiary);text-align:center;padding:3px 0;font-weight:500}",
   ".dsham_dateDay{position:relative;height:26px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--dsw-alias-label-primary);cursor:pointer;border-radius:0}",
-  ".dsham_dateDay.is-outside{color:var(--dsw-alias-label-quaternary)}",
+  ".dsham_dateDay.is-outside{color:var(--dsw-alias-label-quaternary,var(--dsw-alias-label-tertiary))}",
   ".dsham_dateDay:not(.is-outside):hover{background:var(--dsw-alias-interactive-bg-hover);border-radius:4px}",
   ".dsham_dateDay.is-start{background:var(--dsw-alias-state-business-primary)!important;color:#fff!important;border-top-left-radius:6px;border-bottom-left-radius:6px}",
   ".dsham_dateDay.is-end{background:var(--dsw-alias-state-business-primary)!important;color:#fff!important;border-top-right-radius:6px;border-bottom-right-radius:6px}",

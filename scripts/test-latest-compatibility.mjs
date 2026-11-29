@@ -25,13 +25,16 @@ try {
 	].map((name) => [`@deepseek-ai/dsh-${name}`, version]));
 	const cordisVersion = manifest.devDependencies["@deepseek-ai/cordis"];
 	dependencies["@deepseek-ai/cordis"] = cordisVersion;
-	dependencies["@deepseek-ai/schemastery"] = cordisVersion.startsWith("4.2") ? "3.20.0-alpha.1" : "3.19.0";
-	const cordisPlugins = cordisVersion.startsWith("4.2") ? {
-		"@deepseek-ai/cordis-plugin-group": "1.2.0-alpha.1",
-		"@deepseek-ai/cordis-plugin-hmr": "1.2.0-alpha.1",
-		"@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.1",
-		"@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.1",
-		"@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.1",
+	const isCordis42Alpha2 = cordisVersion === "4.2.0-alpha.2";
+	const isCordis42 = cordisVersion.startsWith("4.2");
+	dependencies["@deepseek-ai/schemastery"] = isCordis42Alpha2 ? "3.20.0-alpha.2" : (isCordis42 ? "3.20.0-alpha.1" : "3.19.0");
+	const cordisPluginAlpha = isCordis42Alpha2 ? "alpha.2" : "alpha.1";
+	const cordisPlugins = isCordis42 ? {
+		"@deepseek-ai/cordis-plugin-group": `1.2.0-${cordisPluginAlpha}`,
+		"@deepseek-ai/cordis-plugin-hmr": `1.2.0-${cordisPluginAlpha}`,
+		"@deepseek-ai/cordis-plugin-include": `1.2.0-${cordisPluginAlpha}`,
+		"@deepseek-ai/cordis-plugin-loader": `1.2.0-${cordisPluginAlpha}`,
+		"@deepseek-ai/cordis-plugin-timer": `1.3.0-${cordisPluginAlpha}`,
 	} : {
 		"@deepseek-ai/cordis-plugin-group": "1.1.0",
 		"@deepseek-ai/cordis-plugin-hmr": "1.1.0",

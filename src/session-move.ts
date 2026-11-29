@@ -231,9 +231,12 @@ export async function moveSessionToWorkspace(
 		throw new Error(`无法获取会话 ${cleanSessionId} 的元数据，请刷新后重试。`);
 	}
 
-	// 子代理禁止单独跨工作区移动
+	// 子代理与旁路会话依附母会话，禁止单独跨工作区移动
 	if (header.origin === "subagent") {
 		throw new Error("子代理（subagent）会话不支持跨工作区移动。");
+	}
+	if (header.origin === "side") {
+		throw new Error("旁路（side）会话不支持跨工作区移动。");
 	}
 
 	const currentNormalizedCwd = normalizePath(header.cwd);

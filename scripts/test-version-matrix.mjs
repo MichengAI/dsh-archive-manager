@@ -16,6 +16,7 @@ const profiles = [
 	{ version: "0.2.2-rc.4", cordis: "4.1.0", schemastery: "3.19.0", latest: true },
 	{ version: "0.2.2-rc.5", cordis: "4.1.0", schemastery: "3.19.0", latest: true },
 	{ version: "0.2.3-alpha.2", cordis: "4.2.0-alpha.1", schemastery: "3.20.0-alpha.1", latest: true },
+	{ version: "0.2.3-alpha.3", cordis: "4.2.0-alpha.2", schemastery: "3.20.0-alpha.2", latest: true },
 ];
 const cordisPlugins = {
 	"4.1.0": {
@@ -31,6 +32,13 @@ const cordisPlugins = {
 		"@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.1",
 		"@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.1",
 		"@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.1",
+	},
+	"4.2.0-alpha.2": {
+		"@deepseek-ai/cordis-plugin-group": "1.2.0-alpha.2",
+		"@deepseek-ai/cordis-plugin-hmr": "1.2.0-alpha.2",
+		"@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.2",
+		"@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.2",
+		"@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.2",
 	},
 };
 const npm = process.platform === "win32" ? process.execPath : "npm";
@@ -48,8 +56,8 @@ function run(command, args, cwd, env = process.env) {
 	});
 }
 
-if (manifest.devDependencies["@deepseek-ai/dsh-session"] !== "0.2.3-alpha.2") {
-	throw new Error(`开发依赖基线必须钉为 0.2.3-alpha.2，实际 ${manifest.devDependencies["@deepseek-ai/dsh-session"]}`);
+if (manifest.devDependencies["@deepseek-ai/dsh-session"] !== "0.2.3-alpha.3") {
+	throw new Error(`开发依赖基线必须钉为 0.2.3-alpha.3，实际 ${manifest.devDependencies["@deepseek-ai/dsh-session"]}`);
 }
 const failures = [];
 for (const profile of profiles) {
