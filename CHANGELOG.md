@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1] - 2026-11-29
+
+### Host Compatibility & Fixes
+
+- **Full Alignment with DeepSeek Harness `0.2.3-alpha.3`**: Updated host compatibility verification across `0.2.2-rc.1` through `0.2.2-rc.5`, `0.2.3-alpha.2`, and `0.2.3-alpha.3`, automatically excluding auxiliary background side conversations from the archive organizer, sidebar session actions, and cross-workspace moves.
+- **Calendar Date Picker Readability**: Improved color fallback for adjacent-month day numbers in the organizer's date range selector so out-of-month dates remain clearly legible and muted in both light and dark themes.
+
 ## [1.5.0] - 2026-11-25
 
 ### Enhancements & Reliability
