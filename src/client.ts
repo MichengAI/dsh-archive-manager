@@ -1305,7 +1305,7 @@ export function startArchiveClient(require: HostRequire) {
 			const onBatchUnarchive = async (target: BatchTarget) => {
 				if (busy) return;
 				if (organizeBatch) {
-					const ids = deriveArchivedBatchIds(workspaceState.archivedSessionIds, workspaceState.items, target);
+					const ids = deriveArchivedBatchIds(workspaceState.archivedSessionIds, workspaceState.items, target, sessions.byId);
 					const result = await executeBatch("restore", ids);
 					return result && { unarchivedSessionIds: result.succeeded };
 				}
@@ -1367,7 +1367,7 @@ export function startArchiveClient(require: HostRequire) {
 				}
 				if (batchLock.current || favoriteLock.current || unarchivingSessionIdsRef.current.size > 0) return;
 				const { target } = deleteTarget;
-				if (target.scope === "sessions" && deriveArchivedBatchIds(workspaceState.archivedSessionIds, workspaceState.items, target).length === 0) {
+				if (target.scope === "sessions" && deriveArchivedBatchIds(workspaceState.archivedSessionIds, workspaceState.items, target, sessions.byId).length === 0) {
 					setDeleteTarget(null);
 					return;
 				}
@@ -1551,12 +1551,15 @@ export function startArchiveClient(require: HostRequire) {
 				}), groups.length === 0 ? (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsEmpty", children: t(isArchived ? "archives.empty" : "archives.emptyUnarchived") }) : filteredGroups.length === 0 ? (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsEmpty", children: contentSearch.status === "loading" || contentSearch.status === "error" || contentSearch.failures.length ? null : t("archives.emptyFiltered") }) : filteredGroups.map((group) => {
 					const target = archivedBatchTargetForGroup(group.key);
 					const groupSessionIds = groups.find((item) => item.key === group.key)?.sessions.map((session) => session.id) ?? [];
-					const count = isArchived ? deriveArchivedBatchIds(workspaceState.archivedSessionIds, workspaceState.items, target).length : groupSessionIds.length;
+					const rawBatchIds = isArchived ? deriveArchivedBatchIds(workspaceState.archivedSessionIds, workspaceState.items, target) : groupSessionIds;
+					const visibleBatchIds = isArchived ? deriveArchivedBatchIds(workspaceState.archivedSessionIds, workspaceState.items, target, sessions.byId) : groupSessionIds;
+					const count = visibleBatchIds.length;
+					const batchTarget: BatchTarget = isArchived && visibleBatchIds.length < rawBatchIds.length ? { scope: "sessions", sessionIds: visibleBatchIds } : target;
 					return (0, react_jsx_runtime.jsxs)("section", {
 						className: "dsham_settingsGroup",
 						children: [(0, react_jsx_runtime.jsxs)("div", {
 							className: "dsham_settingsGroupHeading",
-							children: [(0, react_jsx_runtime.jsx)("h3", { className: "dsham_settingsGroupTitle", children: (0, react_jsx_runtime.jsxs)("button", { type: "button", className: "dsham_groupToggle", "aria-expanded": !collapsedGroups.has(group.key), "aria-controls": "dsham-group-" + encodeURIComponent(group.key), onClick: () => setCollapsedGroups((previous) => { const next = new Set(previous); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; }), children: [(0, react_jsx_runtime.jsx)(collapsedGroups.has(group.key) ? _deepseek_ai_dsh_client_ui_primitives.IconChevronRightOutlineMedium : _deepseek_ai_dsh_client_ui_primitives.IconChevronDownOutlineMedium, {}), (0, react_jsx_runtime.jsx)(collapsedGroups.has(group.key) ? _deepseek_ai_dsh_client_ui_primitives.IconFolderCloseMedium : _deepseek_ai_dsh_client_ui_primitives.IconFolderOpenOutlineMedium, {}), (0, react_jsx_runtime.jsx)("span", { children: group.title })] }) }), (0, react_jsx_runtime.jsxs)("div", { className: "dsham_settingsGroupMeta", children: [(0, react_jsx_runtime.jsx)("span", { className: "dsham_settingsCount", children: t("archives.sessionCount", { n: group.sessions.length }) }), (0, react_jsx_runtime.jsx)(ArchivedGroupActions, { group, busy, onArchive: isArchived ? undefined : () => requestArchive(groupSessionIds, group), onRestore: () => onBatchUnarchive(target), onDelete: () => requestDelete({ kind: "batch", target, title: group.title, count }), t })] })]
+							children: [(0, react_jsx_runtime.jsx)("h3", { className: "dsham_settingsGroupTitle", children: (0, react_jsx_runtime.jsxs)("button", { type: "button", className: "dsham_groupToggle", "aria-expanded": !collapsedGroups.has(group.key), "aria-controls": "dsham-group-" + encodeURIComponent(group.key), onClick: () => setCollapsedGroups((previous) => { const next = new Set(previous); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; }), children: [(0, react_jsx_runtime.jsx)(collapsedGroups.has(group.key) ? _deepseek_ai_dsh_client_ui_primitives.IconChevronRightOutlineMedium : _deepseek_ai_dsh_client_ui_primitives.IconChevronDownOutlineMedium, {}), (0, react_jsx_runtime.jsx)(collapsedGroups.has(group.key) ? _deepseek_ai_dsh_client_ui_primitives.IconFolderCloseMedium : _deepseek_ai_dsh_client_ui_primitives.IconFolderOpenOutlineMedium, {}), (0, react_jsx_runtime.jsx)("span", { children: group.title })] }) }), (0, react_jsx_runtime.jsxs)("div", { className: "dsham_settingsGroupMeta", children: [(0, react_jsx_runtime.jsx)("span", { className: "dsham_settingsCount", children: t("archives.sessionCount", { n: group.sessions.length }) }), (0, react_jsx_runtime.jsx)(ArchivedGroupActions, { group, busy, onArchive: isArchived ? undefined : () => requestArchive(groupSessionIds, group), onRestore: () => onBatchUnarchive(batchTarget), onDelete: () => requestDelete({ kind: "batch", target: batchTarget, title: group.title, count }), t })] })]
 						}), (0, react_jsx_runtime.jsx)("div", {
 							className: "dsham_settingsList", id: "dsham-group-" + encodeURIComponent(group.key),
 							hidden: collapsedGroups.has(group.key) || undefined,
@@ -1719,6 +1722,10 @@ export function startArchiveClient(require: HostRequire) {
 		/** 判断会话来源是否属于侧栏与归档整理均应隐藏的附属会话（子代理或旁路会话）。 */
 		function isHiddenSessionOrigin(origin: string | undefined): boolean {
 			return origin === "subagent" || origin === "side";
+		}
+		/** 判断已知摘要的会话是否应在整理列表与归档分组/批次中隐藏（子代理、旁路或空白占位会话）。 */
+		function isHiddenSessionSummary(session: Pick<ClientSession, "origin" | "blank"> | undefined): boolean {
+			return session !== void 0 && (isHiddenSessionOrigin(session.origin) || Boolean(session.blank));
 		}
 		/**
 		 * 判断会话是否属于当前工作区主任务侧栏的候选。
@@ -2378,9 +2385,9 @@ export function startArchiveClient(require: HostRequire) {
 		function archivedBatchTargetForGroup(groupKey: string): BatchTarget {
 			return groupKey === ARCHIVE_UNGROUPED_KEY ? { scope: "ungrouped" } : { scope: "workspace", workspaceId: groupKey };
 		}
-		/** 客户端按当前快照派生批量目标。删除仍由宿主按持久集合解析；恢复已在客户端串行执行。 */
-		function deriveArchivedBatchIds(archivedSessionIds: readonly string[], items: readonly ClientWorkspace[], target: BatchTarget) {
-			const ids = [...new Set(archivedSessionIds ?? [])];
+		/** 客户端按当前快照派生批量目标；传入摘要表时排除已知空白/附属会话，仍保留缺失摘要的陈旧 ID。 */
+		function deriveArchivedBatchIds(archivedSessionIds: readonly string[], items: readonly ClientWorkspace[], target: BatchTarget, byId?: Record<string, ClientSession>) {
+			const ids = [...new Set(archivedSessionIds ?? [])].filter((id) => !isHiddenSessionSummary(byId?.[id]));
 			if (target.scope === "all") return ids;
 			if (target.scope === "sessions") {
 				const selected = new Set(target.sessionIds ?? []);
@@ -2432,12 +2439,12 @@ export function startArchiveClient(require: HostRequire) {
 		/** 普通非空用户会话可归档；子代理、旁路与空占位会话不进入整理列表。 */
 		function unarchivedSessionIds(byId: Record<string, ClientSession>, archivedSessionIds: readonly string[]) {
 			const archived = new Set(archivedSessionIds);
-			return Object.values(byId).filter((session) => !isHiddenSessionOrigin(session.origin) && !session.blank && !archived.has(session.id)).map((session) => session.id);
+			return Object.values(byId).filter((session) => !isHiddenSessionSummary(session) && !archived.has(session.id)).map((session) => session.id);
 		}
 		/**
 		* 设置页归档分组派生：按工作区分组，组 key 用 workspaceId（上游允许
 		* 不同路径的工作区同名，title 不能作 React key / 筛选 value），未归入
-		* 任何工作区的归档会话进“未分组”桶；隐藏 subagent（其删除由服务端级联）。
+		* 任何工作区的归档会话进“未分组”桶；隐藏 subagent、side 与 blank 空白会话。
 		* @param byId - 会话摘要表（缺失摘要的归档会话不进列表）。
 		* @param items - 工作区列表（Host 顺序，含唯一 workspaceId）。
 		* @param archivedSessionIds - 注册表全局归档集合。
@@ -2454,7 +2461,7 @@ export function startArchiveClient(require: HostRequire) {
 			const ungrouped: ClientSession[] = [];
 			for (const id of archivedSessionIds) {
 				const session = byId[id];
-				if (session === void 0 || isHiddenSessionOrigin(session.origin)) continue;
+				if (session === void 0 || isHiddenSessionSummary(session)) continue;
 				const group = byWorkspace.find((workspace) => workspace.ids?.has(id));
 				(group === void 0 ? ungrouped : group.sessions).push(session);
 			}
@@ -3804,7 +3811,8 @@ export function startArchiveClient(require: HostRequire) {
 			const archiveSessions = async (sessionIds: string[]) => archiveSessionsViaOfficial(ctx.workspaces, sessionIds, refreshSessionList);
 			const unarchiveSessions = async (target: BatchTarget) => {
 				const snapshot = ctx.workspaces.list?.getSnapshot?.() ?? { archivedSessionIds: [], items: [] };
-				const sessionIds = deriveArchivedBatchIds(snapshot.archivedSessionIds, snapshot.items, target);
+				const byId = ctx.sessions.list?.getSnapshot?.()?.byId;
+				const sessionIds = deriveArchivedBatchIds(snapshot.archivedSessionIds, snapshot.items, target, byId);
 				return unarchiveSessionsViaOfficial(ctx.workspaces, sessionIds, refreshSessionList, unarchiveOne);
 			};
 			const deleteArchivedSessions = async (target: BatchTarget) => {

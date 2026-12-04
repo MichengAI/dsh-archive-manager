@@ -591,6 +591,27 @@ test("deriveArchivedGroups: 无归档会话的工作区不产出空分组", () =
 	assert.deepEqual(groups.map((g) => g.key), ["w1"]);
 });
 
+test("deriveArchivedGroups: 过滤已归档的 blank 空白会话（含已设置 title 的后台会话）", () => {
+	const byId = {
+		s1: summary("s1"),
+		"w1-blank": summary("w1-blank", { blank: true, title: "Mnemon · Idle review" }),
+		"w2-blank": summary("w2-blank", { blank: true, title: "" }),
+		"mnemon-ungrouped": summary("mnemon-ungrouped", { blank: true, title: "Mnemon · Idle review" }),
+		s3: summary("s3")
+	};
+	const items = [
+		{ workspaceId: "w1", title: "proj-a", sessionIds: ["s1", "w1-blank"] },
+		{ workspaceId: "w2", title: "proj-b", sessionIds: ["w2-blank"] }
+	];
+	const onlyBlankUngrouped = t.deriveArchivedGroups(byId, items, ["s1", "w1-blank", "w2-blank", "mnemon-ungrouped"], "未分组");
+	assert.deepEqual(onlyBlankUngrouped.map((g) => g.key), ["w1"], "仅含 blank 会话的工作区与未分组不得产出空分组");
+	assert.deepEqual(onlyBlankUngrouped[0].sessions.map((s) => s.id), ["s1"]);
+
+	const withRealUngrouped = t.deriveArchivedGroups(byId, items, ["s1", "w1-blank", "mnemon-ungrouped", "s3"], "未分组");
+	assert.deepEqual(withRealUngrouped.map((g) => g.key), ["w1", "__ungrouped__"]);
+	assert.deepEqual(withRealUngrouped[1].sessions.map((s) => s.id), ["s3"], "未分组仅保留真实非空会话");
+});
+
 test("sortArchivedGroups: 按更新、创建或字母顺序排列项目与组内会话且不改写输入", () => {
 	const groups = [
 		{ key: "w1", title: "zeta", sessions: [summary("a", { displayTitle: "Alpha", updatedAt: 10 }), summary("b", { displayTitle: "Beta", updatedAt: 30 })] },
@@ -639,6 +660,24 @@ test("deriveArchivedBatchIds: 按完整归档集合派生全部、项目和未�
 	assert.deepEqual(t.deriveArchivedBatchIds(archived, items, { scope: "workspace", workspaceId: "w1" }), ["s1", "s-missing"], "摘要未加载的项目会话仍计入批次");
 	assert.deepEqual(t.deriveArchivedBatchIds(archived, items, { scope: "ungrouped" }), ["s3", ""], "异常空 ID 也由宿主批量清理路径处理");
 	assert.deepEqual(t.deriveArchivedBatchIds(archived, items, { scope: "sessions", sessionIds: ["s3", "s1", "s1", "missing"] }), ["s1", "s3"], "显式多选仍按权威归档顺序派生");
+});
+
+test("deriveArchivedBatchIds: 传入会话摘要表时排除已知 blank 与隐藏来源会话并保留未加载 ID", () => {
+	const items = [
+		{ workspaceId: "w1", title: "proj-a", sessionIds: ["s1", "s-blank", "s-missing"] }
+	];
+	const archived = ["s1", "s-blank", "s-missing", "m-blank", "s-sub", "s-side", "s3", ""];
+	const byId = {
+		s1: summary("s1"),
+		"s-blank": summary("s-blank", { blank: true, title: "Mnemon · Idle review" }),
+		"m-blank": summary("m-blank", { blank: true, title: "Mnemon · Idle review" }),
+		"s-sub": summary("s-sub", { origin: "subagent", parentId: "s1" }),
+		"s-side": summary("s-side", { origin: "side", parentId: "s1" }),
+		s3: summary("s3")
+	};
+	assert.deepEqual(t.deriveArchivedBatchIds(archived, items, { scope: "all" }, byId), ["s1", "s-missing", "s3", ""]);
+	assert.deepEqual(t.deriveArchivedBatchIds(archived, items, { scope: "workspace", workspaceId: "w1" }, byId), ["s1", "s-missing"]);
+	assert.deepEqual(t.deriveArchivedBatchIds(archived, items, { scope: "ungrouped" }, byId), ["s3", ""]);
 });
 
 test("archived selection helpers preserve cross-filter choices and prune stale sessions", () => {

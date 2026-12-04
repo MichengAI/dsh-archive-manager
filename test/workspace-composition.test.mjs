@@ -818,3 +818,74 @@ test("批量删除进行中不再重读剩余会话的详情和创建时间", as
     globalThis.window = previousWindow;
   }
 });
+
+test("已归档设置页忽略 blank 空白会话且分组恢复与删除不波及同组隐藏会话", async () => {
+  const slots = [];
+  let cursor = 0;
+  const hooks = {
+    ...statics.react,
+    useSyncExternalStore: (_subscribe, get) => get(),
+    useState: initial => {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial;
+      return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+    },
+    useRef: initial => {
+      const i = cursor++;
+      return slots[i] ??= { current: initial };
+    },
+    useMemo: fn => fn(),
+    useEffect: () => {}
+  };
+  const client = factories.get("@michengai/dsh-archive-manager")(name => name === "react" ? hooks : statics[name]);
+  const restoreBatches = [];
+  const deleteTargets = [];
+  const props = {
+    sessionStore: source({
+      byId: {
+        keep: { id: "keep", title: "真实会话", updatedAt: 10 },
+        blankInGroup: { id: "blankInGroup", title: "Mnemon · Idle review", blank: true, updatedAt: 20 },
+        blankUngrouped: { id: "blankUngrouped", title: "Mnemon · Idle review", blank: true, updatedAt: 30 }
+      }
+    }),
+    workspaceStore: source({
+      items: [{ workspaceId: "w1", title: "proj-a", sessionIds: ["keep", "blankInGroup"] }],
+      archivedSessionIds: ["keep", "blankInGroup", "blankUngrouped"]
+    }),
+    archivedSessionMetadata: async () => ({ items: [] }),
+    organizeBatch: async (kind, ids) => {
+      restoreBatches.push({ kind, ids });
+      return { succeeded: [...ids], skipped: [], failures: [], remaining: [], refreshError: null };
+    },
+    deleteArchivedSessions: async target => {
+      deleteTargets.push(target);
+      const ids = target.scope === "sessions" ? target.sessionIds : [];
+      return { requestedSessionIds: ids, deletedSessionIds: ids, skippedSessionIds: [], failures: [] };
+    },
+    t: (key, args) => args?.n !== undefined ? `${key}:${args.n}` : key
+  };
+  const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
+  let tree;
+  const render = () => {
+    cursor = 0;
+    tree = client.__test.ArchivedSessionsSection(props);
+  };
+  render();
+
+  assert.equal(nodes(tree).filter(node => node.props?.className === "dsham_settingsRow").length, 1, "已归档页签只渲染真实非空会话");
+  assert.deepEqual(nodes(tree).filter(node => node.props?.className === "dsham_settingsGroupTitle").map(node => nodes(node).filter(n => typeof n.props?.children === "string").map(n => n.props.children).join("")), ["proj-a"], "仅含 blank 会话的未分组不得显示");
+  assert.equal(nodes(tree).find(node => node.props?.className === "dsham_settingsCount")?.props.children, "archives.sessionCount:1");
+
+  const actions = nodes(tree).find(node => node.type?.name === "ArchivedGroupActions");
+  await actions.props.onRestore();
+  render();
+  assert.deepEqual(restoreBatches, [{ kind: "restore", ids: ["keep"] }], "分组恢复不得附带同组 blank 空白会话");
+
+  actions.props.onDelete();
+  render();
+  const dialog = nodes(tree).find(node => node.props?.open === true);
+  assert.ok(dialog, "点击分组删除应弹出确认框");
+  assert.equal(dialog.props.description, "archives.deleteSelectedDesc:1", "删除确认人数须与可见归档会话数一致");
+  await nodes(dialog.props.footer).find(node => node.props?.className === "dsham_btnDanger").props.onClick();
+  assert.deepEqual(deleteTargets, [{ scope: "sessions", sessionIds: ["keep"] }], "分组包含隐藏 blank 会话时，删除目标须限定在可见/未加载会话 ID 内");
+});
