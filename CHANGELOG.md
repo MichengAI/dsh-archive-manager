@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.2] - 2026-12-04
+
+### Bug Fixes
+
+- **Filter Empty Background "New Session" Entries in Archived List**: Excluded archived blank sessions without conversation turns from the Archived sessions view, preventing background tasks or third-party plugins (such as `dsh-mnemon`) from flooding "Ungrouped" or workspace lists with duplicate "New Session" rows (#130).
+- **Accurate Group Batch Scope & Confirmation Details**: Project and ungrouped "Restore all" and "Delete all" actions now target only visible archived sessions and omit hidden blank or auxiliary sessions, while preserving the workspace name and exact affected count in deletion confirmation dialogs.
+
 ## [1.5.1] - 2026-11-29
 
 ### Host Compatibility & Fixes
