@@ -885,7 +885,8 @@ test("已归档设置页忽略 blank 空白会话且分组恢复与删除不波�
   render();
   const dialog = nodes(tree).find(node => node.props?.open === true);
   assert.ok(dialog, "点击分组删除应弹出确认框");
-  assert.equal(dialog.props.description, "archives.deleteSelectedDesc:1", "删除确认人数须与可见归档会话数一致");
+  assert.equal(dialog.props.title, "archives.deleteProjectTitle", "分组存在隐藏会话时仍保留项目级确认标题");
+  assert.equal(dialog.props.description, "archives.deleteProjectDesc:1", "删除确认人数须与可见归档会话数一致并保留项目语义");
   await nodes(dialog.props.footer).find(node => node.props?.className === "dsham_btnDanger").props.onClick();
   assert.deepEqual(deleteTargets, [{ scope: "sessions", sessionIds: ["keep"] }], "分组包含隐藏 blank 会话时，删除目标须限定在可见/未加载会话 ID 内");
 });

@@ -1190,6 +1190,7 @@ export function startArchiveClient(require: HostRequire) {
 			(0, react.useEffect)(() => { if (viewState) Object.assign(viewState, { query, project, sortBy }); }, [query, project, sortBy, viewState]);
 			const eligibleIds = (0, react.useMemo)(() => isArchived ? workspaceState.archivedSessionIds : unarchivedSessionIds(sessions.byId, workspaceState.archivedSessionIds), [isArchived, sessions.byId, workspaceState.archivedSessionIds]);
 			const groups = (0, react.useMemo)(() => deriveArchivedGroups(sessions.byId, workspaceState.items, eligibleIds, t("group.ungrouped")), [sessions.byId, workspaceState, eligibleIds, t]);
+			const archivedGroupBatches = (0, react.useMemo)(() => isArchived ? deriveArchivedGroupBatches(workspaceState.archivedSessionIds, workspaceState.items, sessions.byId) : null, [isArchived, workspaceState.archivedSessionIds, workspaceState.items, sessions.byId]);
 			const switchTab = (tab: string) => {
 				if (busy || unarchivingSessionIdsRef.current.size > 0) return;
 				preview.close();
@@ -1406,7 +1407,7 @@ export function startArchiveClient(require: HostRequire) {
 					setBusy(false);
 				}
 			};
-			const batchScope = deleteTarget?.kind === "batch" ? deleteTarget.target.scope : null;
+			const batchScope = deleteTarget?.kind === "batch" ? (deleteTarget.displayScope ?? deleteTarget.target.scope) : null;
 			const deleteDialogTitle = batchScope === "ungrouped" ? t("archives.deleteUngroupedTitle") : batchScope === "workspace" ? t("archives.deleteProjectTitle", { name: deleteTarget?.kind === "batch" ? deleteTarget.title : "" }) : batchScope === "sessions" ? t("archives.deleteSelectedTitle") : t("deleteSession.title");
 			const deleteDialogDescription = deleteTarget === null ? void 0 : batchScope === "ungrouped" ? t("archives.deleteUngroupedDesc", { n: deleteTarget.kind === "batch" ? deleteTarget.count : 0 }) : batchScope === "workspace" ? t("archives.deleteProjectDesc", { name: deleteTarget?.kind === "batch" ? deleteTarget.title : "", n: deleteTarget.kind === "batch" ? deleteTarget.count : 0 }) : batchScope === "sessions" ? t("archives.deleteSelectedDesc", { n: deleteTarget.kind === "batch" ? deleteTarget.count : 0 }) : t("deleteSession.desc", { name: displayTitle(deleteTarget.kind === "session" ? deleteTarget.session : {}, t) });
 			const deleteConfirmLabel = batchScope === "ungrouped" ? t("archives.deleteUngroupedConfirm") : batchScope === "workspace" ? t("archives.deleteProjectConfirm") : batchScope === "sessions" ? t("archives.deleteSelectedConfirm") : t("deleteSession.title");
@@ -1551,15 +1552,15 @@ export function startArchiveClient(require: HostRequire) {
 				}), groups.length === 0 ? (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsEmpty", children: t(isArchived ? "archives.empty" : "archives.emptyUnarchived") }) : filteredGroups.length === 0 ? (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsEmpty", children: contentSearch.status === "loading" || contentSearch.status === "error" || contentSearch.failures.length ? null : t("archives.emptyFiltered") }) : filteredGroups.map((group) => {
 					const target = archivedBatchTargetForGroup(group.key);
 					const groupSessionIds = groups.find((item) => item.key === group.key)?.sessions.map((session) => session.id) ?? [];
-					const rawBatchIds = isArchived ? deriveArchivedBatchIds(workspaceState.archivedSessionIds, workspaceState.items, target) : groupSessionIds;
-					const visibleBatchIds = isArchived ? deriveArchivedBatchIds(workspaceState.archivedSessionIds, workspaceState.items, target, sessions.byId) : groupSessionIds;
+					const batchInfo = isArchived ? archivedGroupBatches?.get(group.key) : undefined;
+					const visibleBatchIds = isArchived ? (batchInfo?.visibleIds ?? []) : groupSessionIds;
 					const count = visibleBatchIds.length;
-					const batchTarget: BatchTarget = isArchived && visibleBatchIds.length < rawBatchIds.length ? { scope: "sessions", sessionIds: visibleBatchIds } : target;
+					const batchTarget: BatchTarget = isArchived && batchInfo !== undefined && visibleBatchIds.length < batchInfo.rawCount ? { scope: "sessions", sessionIds: visibleBatchIds } : target;
 					return (0, react_jsx_runtime.jsxs)("section", {
 						className: "dsham_settingsGroup",
 						children: [(0, react_jsx_runtime.jsxs)("div", {
 							className: "dsham_settingsGroupHeading",
-							children: [(0, react_jsx_runtime.jsx)("h3", { className: "dsham_settingsGroupTitle", children: (0, react_jsx_runtime.jsxs)("button", { type: "button", className: "dsham_groupToggle", "aria-expanded": !collapsedGroups.has(group.key), "aria-controls": "dsham-group-" + encodeURIComponent(group.key), onClick: () => setCollapsedGroups((previous) => { const next = new Set(previous); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; }), children: [(0, react_jsx_runtime.jsx)(collapsedGroups.has(group.key) ? _deepseek_ai_dsh_client_ui_primitives.IconChevronRightOutlineMedium : _deepseek_ai_dsh_client_ui_primitives.IconChevronDownOutlineMedium, {}), (0, react_jsx_runtime.jsx)(collapsedGroups.has(group.key) ? _deepseek_ai_dsh_client_ui_primitives.IconFolderCloseMedium : _deepseek_ai_dsh_client_ui_primitives.IconFolderOpenOutlineMedium, {}), (0, react_jsx_runtime.jsx)("span", { children: group.title })] }) }), (0, react_jsx_runtime.jsxs)("div", { className: "dsham_settingsGroupMeta", children: [(0, react_jsx_runtime.jsx)("span", { className: "dsham_settingsCount", children: t("archives.sessionCount", { n: group.sessions.length }) }), (0, react_jsx_runtime.jsx)(ArchivedGroupActions, { group, busy, onArchive: isArchived ? undefined : () => requestArchive(groupSessionIds, group), onRestore: () => onBatchUnarchive(batchTarget), onDelete: () => requestDelete({ kind: "batch", target: batchTarget, title: group.title, count }), t })] })]
+							children: [(0, react_jsx_runtime.jsx)("h3", { className: "dsham_settingsGroupTitle", children: (0, react_jsx_runtime.jsxs)("button", { type: "button", className: "dsham_groupToggle", "aria-expanded": !collapsedGroups.has(group.key), "aria-controls": "dsham-group-" + encodeURIComponent(group.key), onClick: () => setCollapsedGroups((previous) => { const next = new Set(previous); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; }), children: [(0, react_jsx_runtime.jsx)(collapsedGroups.has(group.key) ? _deepseek_ai_dsh_client_ui_primitives.IconChevronRightOutlineMedium : _deepseek_ai_dsh_client_ui_primitives.IconChevronDownOutlineMedium, {}), (0, react_jsx_runtime.jsx)(collapsedGroups.has(group.key) ? _deepseek_ai_dsh_client_ui_primitives.IconFolderCloseMedium : _deepseek_ai_dsh_client_ui_primitives.IconFolderOpenOutlineMedium, {}), (0, react_jsx_runtime.jsx)("span", { children: group.title })] }) }), (0, react_jsx_runtime.jsxs)("div", { className: "dsham_settingsGroupMeta", children: [(0, react_jsx_runtime.jsx)("span", { className: "dsham_settingsCount", children: t("archives.sessionCount", { n: group.sessions.length }) }), (0, react_jsx_runtime.jsx)(ArchivedGroupActions, { group, busy, onArchive: isArchived ? undefined : () => requestArchive(groupSessionIds, group), onRestore: () => onBatchUnarchive(batchTarget), onDelete: () => requestDelete({ kind: "batch", target: batchTarget, displayScope: target.scope, title: group.title, count }), t })] })]
 						}), (0, react_jsx_runtime.jsx)("div", {
 							className: "dsham_settingsList", id: "dsham-group-" + encodeURIComponent(group.key),
 							hidden: collapsedGroups.has(group.key) || undefined,
@@ -2384,6 +2385,27 @@ export function startArchiveClient(require: HostRequire) {
 		const ARCHIVE_UNGROUPED_KEY = "__ungrouped__";
 		function archivedBatchTargetForGroup(groupKey: string): BatchTarget {
 			return groupKey === ARCHIVE_UNGROUPED_KEY ? { scope: "ungrouped" } : { scope: "workspace", workspaceId: groupKey };
+		}
+		/** 按分组一次汇总归档批量目标与可见数量，避免渲染循环重复扫描全量归档集合。 */
+		function deriveArchivedGroupBatches(archivedSessionIds: readonly string[], items: readonly ClientWorkspace[], byId: Record<string, ClientSession>) {
+			const owner = new Map<string, string>();
+			for (const workspace of items) {
+				for (const sessionId of workspace.sessionIds) {
+					if (!owner.has(sessionId)) owner.set(sessionId, workspace.workspaceId);
+				}
+			}
+			const batches = new Map<string, { rawCount: number; visibleIds: string[] }>();
+			for (const id of new Set(archivedSessionIds ?? [])) {
+				const key = owner.get(id) ?? ARCHIVE_UNGROUPED_KEY;
+				let entry = batches.get(key);
+				if (entry === void 0) {
+					entry = { rawCount: 0, visibleIds: [] };
+					batches.set(key, entry);
+				}
+				entry.rawCount += 1;
+				if (!isHiddenSessionSummary(byId[id])) entry.visibleIds.push(id);
+			}
+			return batches;
 		}
 		/** 客户端按当前快照派生批量目标；传入摘要表时排除已知空白/附属会话，仍保留缺失摘要的陈旧 ID。 */
 		function deriveArchivedBatchIds(archivedSessionIds: readonly string[], items: readonly ClientWorkspace[], target: BatchTarget, byId?: Record<string, ClientSession>) {

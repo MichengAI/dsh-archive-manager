@@ -71,7 +71,7 @@ export interface ArchiveProps {
 }
 export type ArchiveBatchResult = BatchResult & { kind: OrganizeKind; tab: string };
 export type ArchiveRetry = { kind: OrganizeKind; ids: string[]; idle: boolean };
-export type ArchiveDeleteTarget = { kind: "session"; session: ClientSession } | { kind: "batch"; target: BatchTarget; title?: string; count: number };
+export type ArchiveDeleteTarget = { kind: "session"; session: ClientSession } | { kind: "batch"; target: BatchTarget; displayScope?: BatchTarget["scope"]; title?: string; count: number };
 export interface SearchPage { items: { sessionId: string; snippet: string }[]; hasMore: boolean }
 export interface RowDrag { marker?: "before" | "after" | null; active: boolean; start(): void; end(): void; hover(half: "before" | "after"): void; drop(half: "before" | "after"): void }
 export type { Translate, BatchResult, BatchProgress, OrganizeKind, OrganizeOptions };
