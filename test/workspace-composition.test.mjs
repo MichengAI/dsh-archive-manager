@@ -890,3 +890,143 @@ test("已归档设置页忽略 blank 空白会话且分组恢复与删除不波�
   await nodes(dialog.props.footer).find(node => node.props?.className === "dsham_btnDanger").props.onClick();
   assert.deepEqual(deleteTargets, [{ scope: "sessions", sessionIds: ["keep"] }], "分组包含隐藏 blank 会话时，删除目标须限定在可见/未加载会话 ID 内");
 });
+
+test("批量删除进行中不重复触发缓存与孤儿诊断，显示进度并在删除返回后立即关闭弹窗、后台补报刷新错误", async () => {
+  const slots = [];
+  let cursor = 0;
+  let effects = [];
+  const cleanups = [];
+  let writes = 0;
+  const hooks = {
+    ...statics.react,
+    useSyncExternalStore: (_subscribe, get) => get(),
+    useState: initial => {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = { value: typeof initial === "function" ? initial() : initial };
+      return [slots[i].value, next => { writes += 1; slots[i].value = typeof next === "function" ? next(slots[i].value) : next; }];
+    },
+    useRef: initial => {
+      const i = cursor++;
+      return slots[i] ??= { current: initial };
+    },
+    useMemo: fn => fn(),
+    useEffect(fn, deps) {
+      const i = cursor++;
+      const previous = slots[i];
+      const changed = !previous || deps == null || previous.deps == null || deps.length !== previous.deps.length || deps.some((value, index) => !Object.is(value, previous.deps[index]));
+      if (changed) effects.push(() => { previous?.cleanup?.(); const cleanup = fn(); cleanups[i] = typeof cleanup === "function" ? cleanup : undefined; slots[i] = { deps, cleanup: cleanups[i] }; });
+    }
+  };
+  const client = factories.get("@michengai/dsh-archive-manager")(name => name === "react" ? hooks : statics[name]);
+  const ids = ["a", "b", "c"];
+  const state = { items: [], archivedSessionIds: [...ids] };
+  const sessionState = { byId: Object.fromEntries(ids.map(id => [id, { id, title: id, updatedAt: 1 }])) };
+  let deleting = false;
+  let cacheCalls = 0;
+  let cacheCallsDuring = 0;
+  let orphanCalls = 0;
+  let orphanCallsDuring = 0;
+  let releaseDelete;
+  let capturedOptions;
+  const props = {
+    sessionStore: source(sessionState),
+    workspaceStore: source(state),
+    archivedSessionMetadata: async () => ({ items: [] }),
+    organizeBatch: async () => ({ succeeded: [], skipped: [], failures: [], remaining: [] }),
+    diagnoseSessionCaches: async () => {
+      cacheCalls += 1;
+      if (deleting) cacheCallsDuring += 1;
+      return { count: 0, items: [] };
+    },
+    rebuildSessionCaches: async () => ({ rebuiltSessionIds: [], skippedSessionIds: [], failures: [] }),
+    refreshCacheLists: async () => {},
+    diagnoseOrphanSubagents: async () => {
+      orphanCalls += 1;
+      if (deleting) orphanCallsDuring += 1;
+      return { count: 0, items: [], totalSizeBytes: 0 };
+    },
+    deleteArchivedSessions: async (target, options) => {
+      capturedOptions = options;
+      await new Promise(resolve => { releaseDelete = resolve; });
+      return {
+        requestedSessionIds: [...target.sessionIds],
+        deletedSessionIds: [...target.sessionIds],
+        skippedSessionIds: [],
+        failures: [],
+      };
+    },
+    t: key => key
+  };
+  const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
+  let tree;
+  const render = () => {
+    cursor = 0;
+    tree = client.__test.ArchivedSessionsSection(props);
+    const pending = effects;
+    effects = [];
+    pending.forEach(run => run());
+  };
+  const previousWindow = globalThis.window;
+  const listeners = new EventTarget();
+  globalThis.window = { addEventListener: listeners.addEventListener.bind(listeners), removeEventListener: listeners.removeEventListener.bind(listeners) };
+  try {
+    render();
+    await tick();
+    render();
+    const boxes = () => nodes(tree).filter(node => node.props.label === "archives.selectSession");
+    boxes()[0].props.onChange({ target: { checked: true } });
+    render();
+    boxes()[1].props.onChange({ target: { checked: true } });
+    render();
+    const toolbar = () => nodes(tree).find(node => typeof node.props.onToggle === "function" && typeof node.props.onDelete === "function");
+    toolbar().props.onDelete();
+    render();
+    const dialog = () => nodes(tree).find(node => node.props.open === true && node.props.title === "archives.deleteSelectedTitle");
+    assert.ok(dialog(), "确认前应打开批量删除确认框");
+    deleting = true;
+    const pendingDelete = nodes(dialog().props.footer).find(node => node.props.children === "archives.deleteSelectedConfirm").props.onClick();
+    render();
+
+    const busyDialog = dialog();
+    assert.ok(busyDialog, "删除 RPC 尚未完成时确认框仍保持打开");
+    const status = nodes(busyDialog.props.children).find(node => node.props?.role === "status");
+    assert.ok(status, "删除中应显示状态区");
+    assert.ok(nodes(status).some(node => node.type === "progress" && node.props.value === undefined), "批量删除等待期间应显示不确定进度条");
+
+    // 模拟宿主在批量删除中逐条推送 archivedSessionIds 变更
+    for (const removedId of ["a", "b"]) {
+      state.archivedSessionIds = state.archivedSessionIds.filter(value => value !== removedId);
+      delete sessionState.byId[removedId];
+      render();
+      await tick();
+    }
+    assert.equal(cacheCallsDuring, 0, "批量删除进行中不得反复触发缓存诊断");
+    assert.equal(orphanCallsDuring, 0, "批量删除进行中不得反复触发孤儿子代理诊断");
+
+    const cacheBeforeEnd = cacheCalls;
+    const orphanBeforeEnd = orphanCalls;
+    deleting = false;
+    releaseDelete();
+    await pendingDelete;
+    render();
+
+    assert.equal(dialog(), undefined, "删除 RPC 返回后必须立即关闭确认框，不能等后台列表刷新");
+    assert.equal(toolbar().props.busy, false, "弹窗关闭后界面忙碌状态必须立即复位");
+    await tick();
+    assert.equal(cacheCalls, cacheBeforeEnd + 1, "删除结束后只补跑一次缓存诊断");
+    assert.equal(orphanCalls, orphanBeforeEnd + 1, "删除结束后只补跑一次孤儿子代理诊断");
+
+    assert.equal(typeof capturedOptions?.onRefreshError, "function", "confirmDelete 必须透传后台刷新错误回调");
+    capturedOptions.onRefreshError("list refresh timed out");
+    render();
+    const panel = nodes(tree).find(node => node.type?.name === "OrganizerPanel");
+    assert.equal(panel.props.result?.refreshError, "list refresh timed out", "后台列表刷新失败后应非阻断补报刷新错误");
+
+    for (const cleanup of cleanups) cleanup?.();
+    const writesAfterUnmount = writes;
+    capturedOptions.onRefreshError("late refresh error after unmount");
+    assert.equal(writes, writesAfterUnmount, "页面卸载后的迟到刷新错误不得更新状态");
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});

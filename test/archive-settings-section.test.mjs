@@ -83,8 +83,8 @@ test("恢复和删除后刷新会话投影，使侧栏与宿主状态重新一�
 	assert.match(client, /restored archived sessions but session list refresh failed/);
 	assert.match(client, /await unarchiveOne\(sessionId\);[\s\S]*await refreshSessionList\(\);/);
 	assert.match(client, /unarchiveSessionsViaOfficial\(ctx\.workspaces, sessionIds, refreshSessionList, unarchiveOne\)/);
-	assert.match(client, /await registry\.deleteSession\(sessionId\);[\s\S]*await refreshSessionList\(\);/);
-	assert.match(client, /await registry\.deleteArchivedSessions\(target\);[\s\S]*await refreshSessionList\(\);/);
+	assert.match(client, /await registry\.deleteSession\(sessionId\);[\s\S]*void refreshSessionList\(\);/);
+	assert.match(client, /await registry\.deleteArchivedSessions\(target\);[\s\S]*void refreshSessionList\(\)/);
 });
 
 test("创建时间排序从宿主归档头部读取元数据，更新时间继续使用客户端摘要", async () => {
@@ -133,7 +133,7 @@ test("单条删除与批量删除分别调用宿主单会话和作用域接口",
   const client = await readFile(clientPath, "utf8");
 
   assert.match(client, /await deleteSession\(deleteTarget\.session\.id\)/);
-  assert.match(client, /await deleteArchivedSessions\(target\)/);
+  assert.match(client, /await deleteArchivedSessions\(target\b/);
   // 批量删除必须恒定走宿主作用域接口。organizeBatch 恒为真时，旧守卫会让这条路径失效。
   assert.doesNotMatch(client, /executeBatch\("delete"/);
   // 客户端级联收集（collect*）已按 clean cutover 移除，不得回归。

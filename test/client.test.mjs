@@ -1148,3 +1148,85 @@ test("HMR/Provider重载防御：contextMenus 服务实例发生替换时自动�
 	assert.ok(unregCallCount > 0, "旧服务的注册必须被成功注销");
 	assert.ok(newRegisterCount > 0, "新服务上必须成功重新挂载原生菜单项");
 });
+
+test("deleteSession 与 deleteArchivedSessions 在宿主删除返回后立即完成，不等待全库列表刷新且后台透传刷新失败", async () => {
+	let sectionInject;
+	let releaseRefresh;
+	let refreshCalls = 0;
+	let refreshMode = "resolve";
+	const fakeRegistry = {
+		deleteSession: async (sessionId) => ({ ok: true, value: { deleted: true, sessionId } }),
+		deleteArchivedSessions: async (target) => ({
+			ok: true,
+			value: {
+				requestedSessionIds: target.scope === "sessions" ? target.sessionIds : ["s1"],
+				deletedSessionIds: target.scope === "sessions" ? target.sessionIds : ["s1"],
+				skippedSessionIds: [],
+				failures: [],
+			},
+		}),
+	};
+	const fakeContext = {
+		workspaces: { list: { getSnapshot: () => ({ items: [], archivedSessionIds: [] }), subscribe: () => () => {} } },
+		sessions: {
+			list: { getSnapshot: () => ({ byId: {}, state: "idle", error: null }), subscribe: () => () => {} },
+			refresh: () => {
+				refreshCalls += 1;
+				return new Promise((resolve, reject) => {
+					releaseRefresh = () => {
+						if (refreshMode === "reject") reject(new Error("background refresh failed"));
+						else resolve({ ok: true });
+					};
+				});
+			},
+		},
+		locale: { register: () => {}, bind: () => (k) => k },
+		slots: {
+			inject: (_, eff) => { eff?.(); return () => {}; },
+			register: (spec) => {
+				if (spec.name === "settings.section" && spec.id === "archive-manager") sectionInject = spec.inject;
+				return () => {};
+			},
+			entries: () => [],
+		},
+		effect: (fn) => fn(),
+		get: (name) => (name === "remote.workspaceRegistry" ? fakeRegistry : undefined),
+	};
+
+	await bundle.apply(fakeContext);
+	assert.equal(typeof sectionInject, "function", "必须注册 settings.section 并暴露 inject");
+	const props = sectionInject();
+
+	// 1. 单条删除：必须在后台 refresh 结束前就 resolve（正常刷新对照）
+	refreshMode = "resolve";
+	let singleResolved = false;
+	const singlePromise = props.deleteSession("s1").then(() => { singleResolved = true; });
+	await Promise.race([singlePromise, new Promise((r) => setTimeout(r, 30))]);
+	assert.equal(singleResolved, true, "deleteSession 必须不等 sessions.refresh() 完成就返回");
+	assert.equal(refreshCalls, 1, "单条删除仍需触发一次后台刷新");
+	releaseRefresh();
+	await new Promise((r) => setTimeout(r, 10));
+
+	// 2. 批量删除：必须在后台 refresh 结束前就 resolve，且刷新失败后异步通知回调
+	refreshMode = "reject";
+	let batchResolved = false;
+	let reportedRefreshError = null;
+	const batchPromise = props.deleteArchivedSessions(
+		{ scope: "sessions", sessionIds: ["s1", "s2"] },
+		{ onRefreshError: (detail) => { reportedRefreshError = detail; } },
+	).then((value) => {
+		batchResolved = true;
+		return value;
+	});
+	const batchOutcome = await Promise.race([batchPromise, new Promise((r) => setTimeout(() => r("timed-out"), 30))]);
+	assert.equal(batchResolved, true, "deleteArchivedSessions 必须不等 sessions.refresh() 完成就返回");
+	assert.notEqual(batchOutcome, "timed-out");
+	assert.deepEqual(batchOutcome.deletedSessionIds, ["s1", "s2"]);
+	assert.equal(batchOutcome.refreshError, null);
+	assert.equal(refreshCalls, 2, "批量删除仍需触发一次后台刷新");
+	assert.equal(reportedRefreshError, null, "后台刷新尚未失败前不应提前报错");
+
+	releaseRefresh();
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(reportedRefreshError, "background refresh failed", "后台刷新失败后必须通过回调补报");
+});

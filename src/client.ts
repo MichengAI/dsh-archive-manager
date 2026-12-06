@@ -387,7 +387,7 @@ export function startArchiveClient(require: HostRequire) {
 		const ICON_ACTION_CSS = ".dsham_iconAction{display:inline-flex!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;width:22px!important;min-width:22px!important;height:22px!important;padding:0!important;border:0.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm,8px)!important;background:transparent;color:var(--dsw-alias-label-secondary)}.dsham_iconAction:not(:disabled):hover{color:var(--dsw-alias-link,#4176e6)!important;border-color:var(--dsw-alias-link,#4176e6)!important}.dsham_iconAction.dsham_iconDanger{color:var(--dsw-alias-state-error-primary,#ef7272)!important;border-color:var(--dsw-alias-state-error-primary,#ef7272)!important}.dsham_iconAction.dsham_iconDanger:not(:disabled):hover{color:var(--dsw-alias-state-error-primary,#ef7272)!important;border-color:var(--dsw-alias-state-error-primary,#ef7272)!important}.dsham_iconAction svg{width:16px!important;height:16px!important;flex:none!important}";
 		ensurePluginStyle("dsh-archive-manager/IconAction.css", ICON_ACTION_CSS);
 		/** 模态与确认卡片基础样式全局注入，防止侧栏触发删除时因未进过设置页而无样式。 */
-		const ARCHIVE_MODAL_CSS = ".dsham_modalRoot{position:fixed;inset:0;z-index:1200;display:grid;place-items:center;padding:24px}.dsham_modalMask{position:absolute;inset:0;background:var(--dsw-alias-bg-mask-1,rgb(0 0 0 / 45%));backdrop-filter:var(--dsw-mask-blur,blur(16px));-webkit-backdrop-filter:var(--dsw-mask-blur,blur(16px))}.dsham_modalDialog{position:relative;display:flex;flex-direction:column;gap:12px;box-sizing:border-box;max-width:calc(100vw - 48px);max-height:min(85vh,760px);padding:22px 24px 20px;overflow:hidden;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:var(--dsw-radius-panel,28px);background-color:var(--dsw-alias-surface-overlay,var(--dsw-alias-bg-base,Canvas));background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-surface-overlay,Canvas));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));color:var(--dsw-alias-label-primary);box-shadow:var(--dsw-elevation-prominent,0 16px 40px rgb(0 0 0 / 24%))}.dsham_modalHeader{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none}.dsham_modalHeader h2,.dsham_modalDialog h2{margin:0;font-size:16px;line-height:24px;font-weight:600;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}.dsham_modalClose{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:28px;height:28px;padding:0;border:none;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;flex:none;transition:background-color .15s ease,color .15s ease}.dsham_modalClose:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.dsham_modalClose svg{display:block;width:14px;height:14px}.dsham_modalDialog>p{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}.dsham_modalBody{display:flex;flex-direction:column;gap:12px;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}.dsham_modalFooter{display:flex;flex:none;align-items:center;justify-content:flex-end;gap:8px}.dsham_modalWide{width:min(900px,calc(100vw - 48px))!important;max-height:min(88vh,820px)!important}.dsham_modalWide .dsham_modalBody{overflow:hidden}.dsham_modalWide .dsham_previewMessages{max-height:none;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}";
+		const ARCHIVE_MODAL_CSS = ".dsham_modalRoot{position:fixed;inset:0;z-index:1200;display:grid;place-items:center;padding:24px}.dsham_modalMask{position:absolute;inset:0;background:var(--dsw-alias-bg-mask-1,rgb(0 0 0 / 45%));backdrop-filter:var(--dsw-mask-blur,blur(16px));-webkit-backdrop-filter:var(--dsw-mask-blur,blur(16px))}.dsham_modalDialog{position:relative;display:flex;flex-direction:column;gap:12px;box-sizing:border-box;max-width:calc(100vw - 48px);max-height:min(85vh,760px);padding:22px 24px 20px;overflow:hidden;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:var(--dsw-radius-panel,28px);background-color:var(--dsw-alias-surface-overlay,var(--dsw-alias-bg-base,Canvas));background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-surface-overlay,Canvas));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));color:var(--dsw-alias-label-primary);box-shadow:var(--dsw-elevation-prominent,0 16px 40px rgb(0 0 0 / 24%))}.dsham_modalHeader{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none}.dsham_modalHeader h2,.dsham_modalDialog h2{margin:0;font-size:16px;line-height:24px;font-weight:600;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}.dsham_modalClose{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:28px;height:28px;padding:0;border:none;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;flex:none;transition:background-color .15s ease,color .15s ease}.dsham_modalClose:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.dsham_modalClose svg{display:block;width:14px;height:14px}.dsham_modalDialog>p{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}.dsham_modalBody{display:flex;flex-direction:column;gap:12px;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}.dsham_modalFooter{display:flex;flex:none;align-items:center;justify-content:flex-end;gap:8px}.dsham_modalWide{width:min(900px,calc(100vw - 48px))!important;max-height:min(88vh,820px)!important}.dsham_modalWide .dsham_modalBody{overflow:hidden}.dsham_modalWide .dsham_previewMessages{max-height:none;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}.dsham_modalBody [role=\"status\"]{display:grid;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary)}.dsham_modalBody progress{width:100%}";
 		ensurePluginStyle("dsh-archive-manager/Modal.css", ARCHIVE_MODAL_CSS);
 		/** 侧边栏行内就地确认卡片样式：完全对齐官方原生 MenuSurface 材质与无箭头悬浮设计 */
 		const SIDEBAR_POPOVER_CSS = ".dsham_sidebarCardRoot{position:fixed;inset:0;z-index:1200;pointer-events:none}.dsham_sidebarCardBackdrop{position:fixed;inset:0;pointer-events:auto;background:transparent}.dsham_sidebarCard{position:fixed;pointer-events:auto;box-sizing:border-box;width:290px;max-height:calc(100vh - 32px);overflow-y:auto;padding:16px 18px 14px;border-radius:var(--dsw-radius-lg,14px);background:var(--dsw-menu-surface-fill);backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));border:none;box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);display:flex;flex-direction:column;gap:8px}.dsham_sidebarCardTitle{margin:0;font-size:14px;font-weight:600;line-height:20px;color:var(--dsw-alias-label-primary)}.dsham_sidebarCardDesc{margin:0;font-size:13px;line-height:18px;color:var(--dsw-alias-label-secondary)}.dsham_sidebarCardError{margin-top:2px;font-size:12px;line-height:16px;color:var(--dsw-alias-state-error-primary,#ef7272);white-space:pre-line}.dsham_sidebarCardFooter{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:10px}.dsham_sidebarCardBtn{border:none;background:transparent;padding:5px 12px;border-radius:var(--dsw-radius-sm,6px);font:inherit;font-size:13px;font-weight:500;line-height:18px;cursor:pointer;transition:background-color .15s ease,opacity .15s ease}.dsham_sidebarCardBtnCancel{color:var(--dsw-alias-label-primary)}.dsham_sidebarCardBtnCancel:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}.dsham_sidebarCardBtnDanger{color:var(--dsw-alias-state-error-primary,#ef7272)}.dsham_sidebarCardBtnDanger:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-danger,#f25a5a26)}.dsham_sidebarCardBtn:disabled{opacity:.4;cursor:default}";
@@ -1049,6 +1049,7 @@ export function startArchiveClient(require: HostRequire) {
 			const [lastArchive, setLastArchive] = (0, react.useState)<string[]>([]);
 			const batchLock = (0, react.useRef)(false);
 			const retryBatch = (0, react.useRef)<ArchiveRetry | null>(null);
+			const deleteBatchRun = (0, react.useRef)(0);
 			const uiFacts = useSessionUiFacts(useSessionPendingInteraction ?? useEmptySessionPendingInteraction, useSessionStatus ?? useEmptySessionStatus, typeof useSessionStatus === "function");
 			const pendingRef = (0, react.useRef)(uiFacts.pending);
 			pendingRef.current = uiFacts.pending;
@@ -1114,8 +1115,10 @@ export function startArchiveClient(require: HostRequire) {
 				return () => { off(); controller.dispose(); cacheController.current = null; };
 			}, [diagnoseSessionCaches, rebuildSessionCaches, refreshCacheLists]);
 			(0, react.useEffect)(() => {
+				// 归档名单在批量删除中会逐条变化。忙碌时不重读，结束后再补一次。
+				if (busy) return;
 				if (!cacheController.current?.snapshot().busy) void cacheController.current?.load();
-			}, [workspaceState.archivedSessionIds]);
+			}, [workspaceState.archivedSessionIds, busy]);
 			const runCacheRebuild = async (retry = false) => {
 				if (busy || batchLock.current || !cacheController.current || cacheController.current.snapshot().busy) return;
 				batchLock.current = true; setBusy(true);
@@ -1123,16 +1126,22 @@ export function startArchiveClient(require: HostRequire) {
 				finally { batchLock.current = false; if (navigationActive.current) setBusy(false); }
 			};
 			const [orphanCleaning, setOrphanCleaning] = (0, react.useState)(false);
-			const loadOrphans = () => {
+			const loadOrphans = (isCancelled?: () => boolean) => {
 				if (typeof diagnoseOrphanSubagents === "function") {
-					diagnoseOrphanSubagents().then(setOrphanInfo).catch((err) => {
-						console.warn("archive-manager: diagnose orphan subagents failed", err);
+					diagnoseOrphanSubagents().then((info) => {
+						if (!isCancelled?.() && navigationActive.current) setOrphanInfo(info);
+					}).catch((err) => {
+						if (!isCancelled?.()) console.warn("archive-manager: diagnose orphan subagents failed", err);
 					});
 				}
 			};
 			(0, react.useEffect)(() => {
-				loadOrphans();
-			}, [workspaceState.archivedSessionIds]);
+				// 归档名单在批量删除中会逐条变化。忙碌时不重读，结束后再补一次。
+				if (busy) return;
+				let cancelled = false;
+				loadOrphans(() => cancelled);
+				return () => { cancelled = true; };
+			}, [diagnoseOrphanSubagents, workspaceState.archivedSessionIds, busy]);
 
 			const cleanOrphans = async () => {
 				if (orphanCleaning || typeof cleanOrphanSubagents !== "function") return;
@@ -1378,8 +1387,15 @@ export function startArchiveClient(require: HostRequire) {
 				setNotice(null);
 				setBatchResult(null);
 				setBatchProgress(null);
+				const runId = ++deleteBatchRun.current;
 				try {
-					const result = await deleteArchivedSessions(target);
+					const result = await deleteArchivedSessions(target, {
+						onRefreshError: (refreshError) => {
+							if (!navigationActive.current || deleteBatchRun.current !== runId || !refreshError) return;
+							setBatchResult((current) => (current && current.kind === "delete" ? { ...current, refreshError } : current));
+						},
+					});
+					if (!navigationActive.current) return;
 					const feedback = archivedDeleteFeedback(result, t);
 					if (feedback.kind === "error") setError(feedback.message);
 					else setNotice(feedback.message);
@@ -1401,10 +1417,10 @@ export function startArchiveClient(require: HostRequire) {
 					});
 					setDeleteTarget(null);
 				} catch (reason) {
-					setError(formatDeleteError(reason, t));
+					if (navigationActive.current) setError(formatDeleteError(reason, t));
 				} finally {
 					batchLock.current = false;
-					setBusy(false);
+					if (navigationActive.current) setBusy(false);
 				}
 			};
 			const batchScope = deleteTarget?.kind === "batch" ? (deleteTarget.displayScope ?? deleteTarget.target.scope) : null;
@@ -1637,7 +1653,7 @@ export function startArchiveClient(require: HostRequire) {
 					...deleteDialogDescription === void 0 ? {} : { description: deleteDialogDescription },
 					footer: (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [modalFooterButton({ disabled: busy, onClick: closeDelete, children: t("cancel") }), modalFooterButton({ danger: true, disabled: busy, onClick: confirmDelete, children: deleteConfirmLabel })] }),
 					children: (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
-						busy && (0, react_jsx_runtime.jsxs)("div", { role: "status", children: [deleteTarget?.kind === "batch" ? t("archives.deleteBatchPending") : t("deleteSession.pending"), batchProgress && (0, react_jsx_runtime.jsx)("progress", { value: batchProgress.done, max: Math.max(1, batchProgress.total), "aria-label": t("organizer.progress") }), batchProgress && t("organizer.progressCount", { done: batchProgress.done, total: batchProgress.total })] }),
+						busy && (0, react_jsx_runtime.jsxs)("div", { role: "status", children: [deleteTarget?.kind === "batch" ? t("archives.deleteBatchPending") : t("deleteSession.pending"), batchProgress ? (0, react_jsx_runtime.jsx)("progress", { value: batchProgress.done, max: Math.max(1, batchProgress.total), "aria-label": t("organizer.progress") }) : deleteTarget?.kind === "batch" && (0, react_jsx_runtime.jsx)("progress", { "aria-label": t("organizer.progress") }), batchProgress && t("organizer.progressCount", { done: batchProgress.done, total: batchProgress.total })] }),
 						error !== null && (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsError", role: "alert", children: error })
 					] })
 				})] })]
@@ -3820,7 +3836,8 @@ export function startArchiveClient(require: HostRequire) {
 				if (registry === void 0) throw new Error("archive-manager remote service is unavailable");
 				const result = await registry.deleteSession(sessionId);
 				if (!result.ok) throw new Error(result.error.message);
-				await refreshSessionList();
+				// 删除已在宿主侧落盘并推送移除事件，全量列表刷新放到后台执行，不阻断确认弹窗关闭。
+				void refreshSessionList();
 			};
 			const moveSession = async (sessionId: string, targetWorkspaceId: string) => {
 				const registry = ctx.get("remote.workspaceRegistry");
@@ -3837,13 +3854,16 @@ export function startArchiveClient(require: HostRequire) {
 				const sessionIds = deriveArchivedBatchIds(snapshot.archivedSessionIds, snapshot.items, target, byId);
 				return unarchiveSessionsViaOfficial(ctx.workspaces, sessionIds, refreshSessionList, unarchiveOne);
 			};
-			const deleteArchivedSessions = async (target: BatchTarget) => {
+			const deleteArchivedSessions = async (target: BatchTarget, options?: { onRefreshError?: (refreshError: string | null) => void }) => {
 				const registry = ctx.get("remote.workspaceRegistry");
 				if (registry === void 0) throw new Error("archive-manager remote service is unavailable");
 				const result = await registry.deleteArchivedSessions(target);
 				if (!result.ok) throw new Error(result.error.message);
-				const refreshError = await refreshSessionList();
-				return { ...result.value, refreshError };
+				// 宿主批量删除返回后立即交付结果让弹窗关闭复位，整库刷新后置到后台并通过回调补报刷新错误。
+				void refreshSessionList().then((refreshError) => {
+					options?.onRefreshError?.(refreshError);
+				});
+				return { ...result.value, refreshError: null as string | null };
 			};
 			const archivedSessionMetadata = async () => {
 				const registry = ctx.get("remote.workspaceRegistry");
