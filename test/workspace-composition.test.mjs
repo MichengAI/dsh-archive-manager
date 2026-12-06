@@ -1030,3 +1030,50 @@ test("批量删除进行中不重复触发缓存与孤儿诊断，显示进度�
     globalThis.window = previousWindow;
   }
 });
+
+test("缓存重建结束使 busy 复位时，归档列表未变不再多跑缓存诊断或孤儿诊断", async () => {
+  const values = []; let cursor = 0; let effects = []; const cleanups = [];
+  const hooks = { ...statics.react,
+    useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+    useState: initial => { const i = cursor++; if (!(i in values)) values[i] = typeof initial === "function" ? initial() : initial; return [values[i], next => { values[i] = typeof next === "function" ? next(values[i]) : next; }]; },
+    useRef: initial => { const i = cursor++; return values[i] ??= { current: initial }; },
+    useMemo: fn => fn(),
+    useEffect: (fn, deps) => { const i = cursor++; const prev = values[i]; const changed = !prev || !deps || deps.some((d, j) => !Object.is(d, prev[j])); if (changed) { values[i] = deps; effects.push(() => { cleanups[i]?.(); cleanups[i] = fn(); }); } }
+  };
+  const client = factories.get("@michengai/dsh-archive-manager")(name => name === "react" ? hooks : statics[name]);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+  let cacheCalls = 0, orphanCalls = 0;
+  const props = {
+    sessionStore: source({ byId: { a: { id: "a", title: "a", updatedAt: 1 } } }),
+    workspaceStore: source({ items: [], archivedSessionIds: ["a"] }),
+    archivedSessionMetadata: async () => ({ items: [] }),
+    organizeBatch: async () => ({ succeeded: [], skipped: [], failures: [], remaining: [] }),
+    diagnoseSessionCaches: async () => { cacheCalls += 1; return { count: 1, items: [{ sessionId: "a", identity: "a" }] }; },
+    rebuildSessionCaches: async () => ({ rebuiltSessionIds: ["a"], skippedSessionIds: [], failures: [] }),
+    refreshCacheLists: async () => {},
+    diagnoseOrphanSubagents: async () => { orphanCalls += 1; return { count: 0, items: [], totalSizeBytes: 0 }; },
+    t: key => key,
+  };
+  const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
+  let tree;
+  const render = () => {
+    cursor = 0;
+    tree = client.__test.ArchivedSessionsSection(props);
+    const pending = effects;
+    effects = [];
+    pending.forEach(run => run());
+  };
+  render();
+  await tick();
+  render();
+  assert.equal(cacheCalls, 1, "首次挂载只应执行一次缓存诊断");
+  assert.equal(orphanCalls, 1, "首次挂载只应执行一次孤儿诊断");
+
+  const panel = () => nodes(tree).find(node => node.type?.name === "OrganizerPanel");
+  await panel().props.onRebuildCaches();
+  render();
+  await tick();
+  assert.equal(cacheCalls, 2, "缓存重建结束后只应由 controller.run() 内部诊断一次，不应再被 busy 复位重复触发");
+  assert.equal(orphanCalls, 1, "缓存重建不改变归档名单，busy 复位后不应重复触发孤儿诊断");
+  for (const cleanup of cleanups) cleanup?.();
+});

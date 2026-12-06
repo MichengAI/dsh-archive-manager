@@ -1104,6 +1104,7 @@ export function startArchiveClient(require: HostRequire) {
 			const [orphanInfo, setOrphanInfo] = (0, react.useState)<{ count: number; items: { sessionId: string; parentSessionId: string; createdAt: number; sizeBytes: number }[]; totalSizeBytes: number } | null>(null);
 			const [cacheRepair, setCacheRepair] = (0, react.useState)<CacheRepairState>({ diagnosis: { count: 0, items: [] }, busy: false, progress: null, result: null, error: null, refreshError: null });
 			const cacheController = (0, react.useRef)<ReturnType<typeof createCacheRebuildController> | null>(null);
+			const diagnosedCacheArchivedIds = (0, react.useRef)<readonly string[] | null>(null);
 			(0, react.useEffect)(() => {
 				if (!diagnoseSessionCaches || !rebuildSessionCaches || !refreshCacheLists) return;
 				const controller = createCacheRebuildController({ diagnose: diagnoseSessionCaches, rebuild: rebuildSessionCaches, refresh: refreshCacheLists });
@@ -1111,13 +1112,16 @@ export function startArchiveClient(require: HostRequire) {
 				const off = controller.subscribe(() => {
 					setCacheRepair(controller.snapshot());
 				});
+				diagnosedCacheArchivedIds.current = workspaceState.archivedSessionIds;
 				void controller.load();
 				return () => { off(); controller.dispose(); cacheController.current = null; };
 			}, [diagnoseSessionCaches, rebuildSessionCaches, refreshCacheLists]);
 			(0, react.useEffect)(() => {
-				// 归档名单在批量删除中会逐条变化。忙碌时不重读，结束后再补一次。
-				if (busy) return;
-				if (!cacheController.current?.snapshot().busy) void cacheController.current?.load();
+				// 归档名单在批量删除中会逐条变化。忙碌时跳过；结束后仅当归档名单相对上次诊断确有变化时才补查，避免缓存重建等 busy 复位时重复扫描。
+				if (busy || !cacheController.current || cacheController.current.snapshot().busy) return;
+				if (diagnosedCacheArchivedIds.current === workspaceState.archivedSessionIds) return;
+				diagnosedCacheArchivedIds.current = workspaceState.archivedSessionIds;
+				void cacheController.current.load();
 			}, [workspaceState.archivedSessionIds, busy]);
 			const runCacheRebuild = async (retry = false) => {
 				if (busy || batchLock.current || !cacheController.current || cacheController.current.snapshot().busy) return;
@@ -1126,20 +1130,29 @@ export function startArchiveClient(require: HostRequire) {
 				finally { batchLock.current = false; if (navigationActive.current) setBusy(false); }
 			};
 			const [orphanCleaning, setOrphanCleaning] = (0, react.useState)(false);
-			const loadOrphans = (isCancelled?: () => boolean) => {
+			const diagnosedOrphanDeps = (0, react.useRef)<{ fn: ArchiveProps["diagnoseOrphanSubagents"]; ids: readonly string[] } | null>(null);
+			const loadOrphans = (isCancelled?: () => boolean, onLoaded?: () => void) => {
 				if (typeof diagnoseOrphanSubagents === "function") {
 					diagnoseOrphanSubagents().then((info) => {
-						if (!isCancelled?.() && navigationActive.current) setOrphanInfo(info);
+						if (!isCancelled?.() && navigationActive.current) {
+							onLoaded?.();
+							setOrphanInfo(info);
+						}
 					}).catch((err) => {
 						if (!isCancelled?.()) console.warn("archive-manager: diagnose orphan subagents failed", err);
 					});
 				}
 			};
 			(0, react.useEffect)(() => {
-				// 归档名单在批量删除中会逐条变化。忙碌时不重读，结束后再补一次。
-				if (busy) return;
+				// 归档名单在批量删除中会逐条变化。忙碌时跳过；结束后仅当函数或归档名单相对上次完成诊断确有变化时才补查。
+				if (busy || typeof diagnoseOrphanSubagents !== "function") return;
+				const targetIds = workspaceState.archivedSessionIds;
+				const prev = diagnosedOrphanDeps.current;
+				if (prev && prev.fn === diagnoseOrphanSubagents && prev.ids === targetIds) return;
 				let cancelled = false;
-				loadOrphans(() => cancelled);
+				loadOrphans(() => cancelled, () => {
+					diagnosedOrphanDeps.current = { fn: diagnoseOrphanSubagents, ids: targetIds };
+				});
 				return () => { cancelled = true; };
 			}, [diagnoseOrphanSubagents, workspaceState.archivedSessionIds, busy]);
 
@@ -1388,10 +1401,12 @@ export function startArchiveClient(require: HostRequire) {
 				setBatchResult(null);
 				setBatchProgress(null);
 				const runId = ++deleteBatchRun.current;
+				let pendingRefreshError: string | null = null;
 				try {
 					const result = await deleteArchivedSessions(target, {
 						onRefreshError: (refreshError) => {
 							if (!navigationActive.current || deleteBatchRun.current !== runId || !refreshError) return;
+							pendingRefreshError = refreshError;
 							setBatchResult((current) => (current && current.kind === "delete" ? { ...current, refreshError } : current));
 						},
 					});
@@ -1411,7 +1426,7 @@ export function startArchiveClient(require: HostRequire) {
 						skipped: result.skippedSessionIds,
 						failures: result.failures,
 						remaining,
-						refreshError: "refreshError" in result && typeof result.refreshError === "string" ? result.refreshError : null,
+						refreshError: pendingRefreshError,
 						kind: "delete",
 						tab: archiveTab,
 					});
@@ -3863,7 +3878,7 @@ export function startArchiveClient(require: HostRequire) {
 				void refreshSessionList().then((refreshError) => {
 					options?.onRefreshError?.(refreshError);
 				});
-				return { ...result.value, refreshError: null as string | null };
+				return result.value;
 			};
 			const archivedSessionMetadata = async () => {
 				const registry = ctx.get("remote.workspaceRegistry");

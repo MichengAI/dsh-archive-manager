@@ -1222,7 +1222,7 @@ test("deleteSession 与 deleteArchivedSessions 在宿主删除返回后立即完
 	assert.equal(batchResolved, true, "deleteArchivedSessions 必须不等 sessions.refresh() 完成就返回");
 	assert.notEqual(batchOutcome, "timed-out");
 	assert.deepEqual(batchOutcome.deletedSessionIds, ["s1", "s2"]);
-	assert.equal(batchOutcome.refreshError, null);
+	assert.equal("refreshError" in batchOutcome, false, "deleteArchivedSessions 返回值不应再冗余携带 refreshError");
 	assert.equal(refreshCalls, 2, "批量删除仍需触发一次后台刷新");
 	assert.equal(reportedRefreshError, null, "后台刷新尚未失败前不应提前报错");
 

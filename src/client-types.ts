@@ -53,7 +53,7 @@ export interface ArchiveProps {
   archiveSession?(id: string, options?: { stopActivity?: boolean }): Promise<unknown>;
   unarchiveSession(id: string): Promise<unknown>; deleteSession(id: string): Promise<unknown>;
   unarchiveSessions(target: BatchTarget): Promise<{ unarchivedSessionIds: string[]; failures?: { sessionId: string; message: string }[] }>;
-  deleteArchivedSessions(target: BatchTarget, options?: { onRefreshError?: (refreshError: string | null) => void }): Promise<DeletedBatch & { refreshError?: string | null }>;
+  deleteArchivedSessions(target: BatchTarget, options?: { onRefreshError?: (refreshError: string | null) => void }): Promise<DeletedBatch>;
   archivedSessionMetadata(): Promise<{ items: { sessionId: string; createdAt: number }[] }>;
   openConversation(id: string): unknown; focusSessionWorkspace?(id: string): Promise<unknown>;
   viewState?: { query?: string; project?: string; sortBy?: string }; close?(): void; t: Translate;
