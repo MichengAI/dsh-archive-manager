@@ -3731,8 +3731,72 @@ export function startArchiveClient(require: HostRequire) {
 				disposeRemote = await remote.$mount(ARCHIVE_MANAGER_REMOTE);
 				void browser?.favoriteRowStore?.ensure(true);
 			}
+			ctx.effect(() => extendSidebarContentSearch(ctx), "archive-manager: sidebar content search");
 			return async () => {
 				await disposeRemote();
+			};
+		}
+		/** 每次补充检索携带的会话上限，与 workspaceRegistry.searchSessionContent 的 1~20 约束对齐。 */
+		const CONTENT_SEARCH_BATCH = 20;
+		/** 单次侧栏搜索用于补充检索的总时长上限，避免拖慢搜索框。 */
+		const CONTENT_SEARCH_BUDGET_MS = 1500;
+		/**
+		* 用正文检索补足官方侧栏搜索。
+		*
+		* 官方侧栏搜索走 sessions.search，底层是 FTS5 + unicode61 分词：查询被当作
+		* 一个短语去匹配 token，中文不分词，因此「侧边栏」命中不了 token
+		* 「自带的侧边栏」。本插件的 searchSessionContent 是逐会话字面匹配，正好互补。
+		* 只在官方结果不足时补，且只补未归档、非空白、非子智能体的会话。
+		* @param ctx - 客户端根上下文。
+		* @returns 还原原始 search 的清理函数。
+		*/
+		function extendSidebarContentSearch(ctx: ClientContext): () => void {
+			const sessions = ctx.sessions;
+			const original = sessions.search;
+			if (typeof original !== "function") return () => {};
+			sessions.search = async (query: string, signal?: AbortSignal) => {
+				const result = await original.call(sessions, query, signal);
+				if (!result.ok) return result;
+				const limit = sessions.searchResultLimit;
+				const page = result.value;
+				const needle = typeof query === "string" ? query.trim() : "";
+				if (needle === "" || page.items.length >= limit) return result;
+				const registry = ctx.get("remote.workspaceRegistry");
+				if (registry === void 0) return result;
+				const snapshot = sessions.list.getSnapshot();
+				const archived = new Set(ctx.workspaces.list.getSnapshot().archivedSessionIds);
+				const seen = new Set(page.items.map(item => item.sessionId));
+				const candidates = snapshot.ids.filter(id => {
+					if (seen.has(id) || archived.has(id)) return false;
+					const row = snapshot.byId[id];
+					return row !== void 0 && !row.blank && row.origin !== "subagent";
+				});
+				if (candidates.length === 0) return result;
+				const added: { sessionId: string; snippet: string }[] = [];
+				const deadline = Date.now() + CONTENT_SEARCH_BUDGET_MS;
+				for (let offset = 0; offset < candidates.length; offset += CONTENT_SEARCH_BATCH) {
+					if (Date.now() > deadline || signal?.aborted === true || page.items.length + added.length >= limit) break;
+					let response: Awaited<ReturnType<typeof registry.searchSessionContent>>;
+					try {
+						response = await registry.searchSessionContent({ sessionIds: candidates.slice(offset, offset + CONTENT_SEARCH_BATCH), query: needle });
+					} catch {
+						// 补充检索失败绝不能影响官方结果：直接停手。
+						break;
+					}
+					if (!response.ok) break;
+					const value = response.value as { items?: { sessionId?: string; snippet?: string }[] } | undefined;
+					for (const hit of value?.items ?? []) {
+						const id = hit?.sessionId;
+						if (typeof id !== "string" || seen.has(id) || archived.has(id)) continue;
+						seen.add(id);
+						added.push({ sessionId: id, snippet: typeof hit.snippet === "string" ? hit.snippet : "" });
+					}
+				}
+				if (added.length === 0) return result;
+				return { ok: true, value: { items: [...page.items, ...added.slice(0, Math.max(0, limit - page.items.length))], hasMore: page.hasMore } };
+			};
+			return () => {
+				sessions.search = original;
 			};
 		}
 		/**
@@ -5494,6 +5558,7 @@ export function startArchiveClient(require: HostRequire) {
 			ArchiveBundleConfigCard,
 			ArchiveBundleConfigCardWrapper,
 			setupWorkspaceFavoritesOnly,
+			extendSidebarContentSearch,
 		};
 		exports.apply = apply;
 		exports.inject = inject;
