@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.3] - 2026-12-06
+
+### Bug Fixes & Performance
+
+- **Immediate Delete Dialog Dismissal & Background List Refresh**: Decoupled single and batch archive deletion dialogs from the full session-list refresh so confirmation modals close and reset immediately once host deletion finishes, while background refresh errors continue to surface non-blockingly (#131).
+- **Eliminate Diagnostic Scan Storms & Add Batch Delete Progress**: Deferred session-cache and orphan-subagent diagnostic reloads while deletion or cache-rebuild work is busy, displayed an indeterminate progress indicator during batch deletion, and deduplicated post-busy reloads when the archived session list has not changed.
+
 ## [1.5.2] - 2026-12-04
 
 ### Bug Fixes
