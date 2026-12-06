@@ -1070,8 +1070,10 @@ test("缓存重建结束使 busy 复位时，归档列表未变不再多跑缓�
   assert.equal(orphanCalls, 1, "首次挂载只应执行一次孤儿诊断");
 
   const panel = () => nodes(tree).find(node => node.type?.name === "OrganizerPanel");
-  await panel().props.onRebuildCaches();
-  render();
+  const rebuilding = panel().props.onRebuildCaches();
+  render(); // 让 effect 观测到 busy=true
+  await rebuilding;
+  render(); // 触发 busy=false 的复位分支
   await tick();
   assert.equal(cacheCalls, 2, "缓存重建结束后只应由 controller.run() 内部诊断一次，不应再被 busy 复位重复触发");
   assert.equal(orphanCalls, 1, "缓存重建不改变归档名单，busy 复位后不应重复触发孤儿诊断");
