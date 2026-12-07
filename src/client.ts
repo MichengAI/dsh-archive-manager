@@ -3744,6 +3744,24 @@ export function startArchiveClient(require: HostRequire) {
 		const CONTENT_SEARCH_MAX_QUERY_CHARS = 200;
 		/** 单次侧栏搜索最多补充扫描的最近活跃会话数，保持大历史下扫描范围可预期且避免过度读取磁盘。 */
 		const CONTENT_SEARCH_MAX_CANDIDATES = 200;
+		type SidebarById = NonNullable<ReturnType<ClientContext["sessions"]["list"]["getSnapshot"]>>["byId"];
+		type SidebarCandidateRow = SidebarById[string];
+		type SidebarSearchRegistry = {
+			searchSessionContent(input: { sessionIds: string[]; query: string }): Promise<RemoteResult<unknown>>;
+		};
+		/** 归零非法时间戳，避免 NaN/Infinity 破坏最近活跃排序的传递性。 */
+		function finiteActivityTime(updatedAt: unknown): number {
+			return typeof updatedAt === "number" && Number.isFinite(updatedAt) ? updatedAt : 0;
+		}
+		/** 与侧栏主路径保持一致：只接收未命中过、未归档且非空白的非附属普通会话。 */
+		function isEligibleSidebarCandidate(
+			row: SidebarCandidateRow,
+			id: string,
+			seen: ReadonlySet<string>,
+			archived: ReadonlySet<string>
+		): boolean {
+			return !seen.has(id) && !archived.has(id) && row !== void 0 && !row.blank && !row.origin;
+		}
 		/** 为单批次请求叠加剩余预算超时与 AbortSignal 竞态，防止慢批次或已取消请求拖慢搜索框。 */
 		function awaitSearchBatchWithBudget<T>(
 			promise: Promise<T>,
@@ -3787,6 +3805,48 @@ export function startArchiveClient(require: HostRequire) {
 				);
 			});
 		}
+		/** 按时间预算分批检索候选正文，达到目标数量、超时或取消即停止。 */
+		async function scanSidebarContentBatches(options: {
+			registry: SidebarSearchRegistry;
+			candidates: readonly string[];
+			byId: SidebarById;
+			seen: Set<string>;
+			archived: ReadonlySet<string>;
+			needle: string;
+			targetTotal: number;
+			existingCount: number;
+			budgetMs: number;
+			signal?: AbortSignal;
+		}): Promise<{ sessionId: string; snippet: string }[]> {
+			const { registry, candidates, byId, seen, archived, needle, targetTotal, existingCount, budgetMs, signal } = options;
+			const added: { sessionId: string; snippet: string }[] = [];
+			const deadline = Date.now() + budgetMs;
+			for (let offset = 0; offset < candidates.length; offset += CONTENT_SEARCH_BATCH) {
+				if (signal?.aborted === true || existingCount + added.length >= targetTotal) break;
+				const remaining = deadline - Date.now();
+				if (remaining <= 0) break;
+				let outcome: Awaited<ReturnType<typeof awaitSearchBatchWithBudget<Awaited<ReturnType<typeof registry.searchSessionContent>>>>>;
+				try {
+					outcome = await awaitSearchBatchWithBudget(
+						registry.searchSessionContent({ sessionIds: candidates.slice(offset, offset + CONTENT_SEARCH_BATCH), query: needle }),
+						remaining,
+						signal
+					);
+				} catch {
+					// 补充检索失败绝不能影响官方结果：直接停手。
+					break;
+				}
+				if (outcome.kind !== "ok" || !outcome.value.ok) break;
+				const value = outcome.value.value as { items?: { sessionId?: string; snippet?: string }[] } | undefined;
+				for (const hit of value?.items ?? []) {
+					const id = hit?.sessionId;
+					if (typeof id !== "string" || !isEligibleSidebarCandidate(byId[id], id, seen, archived)) continue;
+					seen.add(id);
+					added.push({ sessionId: id, snippet: typeof hit.snippet === "string" ? hit.snippet : "" });
+				}
+			}
+			return added;
+		}
 		/**
 		* 用正文检索补足官方侧栏搜索。
 		*
@@ -3829,45 +3889,24 @@ export function startArchiveClient(require: HostRequire) {
 					const byId = snapshot?.byId ?? {};
 					const archived = new Set(ctx.workspaces?.list?.getSnapshot?.()?.archivedSessionIds ?? []);
 					const seen = new Set(page.items.map(item => item.sessionId));
-					// 优先白名单保留普通主路径会话（!row.origin），拦截 subagent / side 及未来新增附属枚举。
-					const candidates = ids.filter(id => {
-						if (seen.has(id) || archived.has(id)) return false;
-						const row = byId[id];
-						return row !== void 0 && !row.blank && !row.origin;
-					});
+					const candidates = ids.filter(id => isEligibleSidebarCandidate(byId[id], id, seen, archived));
 					if (candidates.length === 0) return result;
-					candidates.sort((a, b) => (byId[b]?.updatedAt ?? 0) - (byId[a]?.updatedAt ?? 0));
+					candidates.sort((a, b) => finiteActivityTime(byId[b]?.updatedAt) - finiteActivityTime(byId[a]?.updatedAt));
 					const windowCandidates = candidates.length > maxCandidates ? candidates.slice(0, maxCandidates) : candidates;
-					const added: { sessionId: string; snippet: string }[] = [];
-					const deadline = Date.now() + budgetMs;
-					for (let offset = 0; offset < windowCandidates.length; offset += CONTENT_SEARCH_BATCH) {
-						if (isAborted() || page.items.length + added.length > limit) break;
-						const remaining = deadline - Date.now();
-						if (remaining <= 0) break;
-						let outcome: Awaited<ReturnType<typeof awaitSearchBatchWithBudget<Awaited<ReturnType<typeof registry.searchSessionContent>>>>>;
-						try {
-							outcome = await awaitSearchBatchWithBudget(
-								registry.searchSessionContent({ sessionIds: windowCandidates.slice(offset, offset + CONTENT_SEARCH_BATCH), query: needle }),
-								remaining,
-								signal
-							);
-						} catch {
-							// 补充检索失败绝不能影响官方结果：直接停手。
-							break;
-						}
-						if (outcome.kind !== "ok") break;
-						const response = outcome.value;
-						if (!response.ok) break;
-						const value = response.value as { items?: { sessionId?: string; snippet?: string }[] } | undefined;
-						for (const hit of value?.items ?? []) {
-							const id = hit?.sessionId;
-							if (typeof id !== "string" || seen.has(id) || archived.has(id)) continue;
-							const row = byId[id];
-							if (row === void 0 || row.blank || row.origin) continue;
-							seen.add(id);
-							added.push({ sessionId: id, snippet: typeof hit.snippet === "string" ? hit.snippet : "" });
-						}
-					}
+					// 官方页已标记 hasMore 时只需补齐到 limit，无需再发额外探测批。
+					const targetTotal = page.hasMore ? limit : limit + 1;
+					const added = await scanSidebarContentBatches({
+						registry,
+						candidates: windowCandidates,
+						byId,
+						seen,
+						archived,
+						needle,
+						targetTotal,
+						existingCount: page.items.length,
+						budgetMs,
+						signal
+					});
 					if (isAborted() || added.length === 0) return result;
 					const capacity = Math.max(0, limit - page.items.length);
 					return {

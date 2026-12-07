@@ -2060,3 +2060,21 @@ test('未归档正文搜索读取已知会话且不改变归档状态', async()=
  assert.deepEqual(env.global.archivedSessionIds,[]);
  assert.deepEqual(env.persistence.prepared,[]);
 });
+
+test('并发正文批量检索保持命中与失败列表的输入顺序', async()=>{
+ const env=buildRoot({headers:[header(s1),header(s2),header(s3)],archived:[]});
+ const registry=await mountWorkspaceRegistry(env);
+ env.persistence.open=async(id)=>({
+  header:header(id),
+  inheritedEventCount:0,
+  read:async()=>{
+   if(id===s1) await new Promise((r)=>setTimeout(r,20));
+   if(id===s2) throw new Error('读取损坏');
+   return {events:[{seq:0,type:'user/message',data:{source:{kind:'user'},content:`关键词-${id}`}}]};
+  },
+  close:async()=>{}
+ });
+ const result=await registry.searchSessionContent({sessionIds:[s1,s2,s3,sUnknown],query:'关键词'});
+ assert.deepEqual(result.items.map((item)=>item.sessionId),[s1,s3]);
+ assert.deepEqual(result.failures.map((row)=>row.sessionId),[s2,sUnknown]);
+});

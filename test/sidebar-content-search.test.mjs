@@ -494,3 +494,41 @@ test("候选超过上限时按最近活跃截断，默认仅扫描最近 200 个
 	assert.ok(!scanned.includes("c-29"), "超出最近 200 个的更早会话应被排除在单次窗口之外");
 	dispose();
 });
+
+test("官方 hasMore 为 true 且补齐到 limit 后立即停手，不再发额外探测批", async () => {
+	const ids = Array.from({ length: 25 }, (_, i) => "s-" + i);
+	const byId = Object.fromEntries(ids.map((id, i) => [id, { sessionId: id, updatedAt: 100 - i }]));
+	const { ctx, sessions, calls } = makeContext({
+		limit: 2,
+		official: [],
+		hasMore: true,
+		sessionSnapshot: { ids, byId },
+		hits: [
+			{ sessionId: "s-0", snippet: "hit-0" },
+			{ sessionId: "s-1", snippet: "hit-1" }
+		]
+	});
+	const dispose = t.extendSidebarContentSearch(ctx);
+	const res = await sessions.search("侧边栏");
+	assert.equal(calls.batches.length, 1, "已知 hasMore 为 true 且凑满 limit 时不应再发第二批探测");
+	assert.deepEqual(res.value.items.map((item) => item.sessionId), ["s-0", "s-1"]);
+	assert.equal(res.value.hasMore, true);
+	dispose();
+});
+
+test("非法或缺失 updatedAt 归零排序，不扰乱有效最近活跃顺序", async () => {
+	const ids = ["bad-nan", "valid-old", "valid-new"];
+	const byId = {
+		"bad-nan": { sessionId: "bad-nan", updatedAt: Number.NaN },
+		"valid-old": { sessionId: "valid-old", updatedAt: 10 },
+		"valid-new": { sessionId: "valid-new", updatedAt: 100 }
+	};
+	const { ctx, sessions, calls } = makeContext({
+		sessionSnapshot: { ids, byId },
+		hits: []
+	});
+	const dispose = t.extendSidebarContentSearch(ctx, { maxCandidates: 2 });
+	await sessions.search("侧边栏");
+	assert.deepEqual(calls.batches, [["valid-new", "valid-old"]]);
+	dispose();
+});

@@ -81,7 +81,8 @@ export function discoveryInvocations() {
 export function extractConversation(events: readonly unknown[]) {
   if (!Array.isArray(events)) throw new TypeError("会话日志无效");
   const messages: TextMessage[] = [];
-  for (const event of events.map(record)) {
+  for (const raw of events) {
+    const event = record(raw);
     if (event.type !== "user/message" && event.type !== "assistant/message") continue;
     const data = event.data && typeof event.data === "object" ? record(event.data) : {};
     const message = data.message && typeof data.message === "object" ? record(data.message) : data;
@@ -95,10 +96,10 @@ export function extractConversation(events: readonly unknown[]) {
   return messages;
 }
 export function findContentMatch(messages: readonly TextMessage[], query: string) {
-  const needle = query.trim();
-  if (!needle) return null;
+  const needleLower = query.trim().toLowerCase();
+  if (!needleLower) return null;
   for (const message of messages) {
-    const match = findTextRange(message.text, needle);
+    const match = findLoweredTextRange(message.text, needleLower);
     if (!match) continue;
     const start = Math.max(0, match.start - 70);
     return { seq: message.seq, snippet: (start ? "…" : "") + sliceWholeCharacters(message.text, start, start + 300) + (message.text.length > start + 300 ? "…" : "") };
@@ -116,21 +117,26 @@ export function previewConversation(messages: readonly TextMessage[], query: str
     return { ...row, text: sliceWholeCharacters(row.text, offset, offset + 2000), truncated: row.text.length > 2000 };
   }) };
 }
-/** 不受系统语言影响；大小写展开的码元区间映射回原文，供片段和高亮共用。 */
-export function findTextRange(text: string, query: string) {
-  const needle = query?.trim().toLowerCase();
-  if (!needle) return null;
-  const position = text.toLowerCase().indexOf(needle);
+/** 使用已小写化关键词匹配并把码元区间映射回原文，避免重复规范化关键词。 */
+function findLoweredTextRange(text: string, needleLower: string) {
+  if (!needleLower) return null;
+  const position = text.toLowerCase().indexOf(needleLower);
   if (position < 0) return null;
   let original = 0, folded = 0, start;
   for (const character of text) {
     const next = folded + character.toLowerCase().length;
     if (start === undefined && next > position) start = original;
     original += character.length;
-    if (next >= position + needle.length) return { start: start ?? original, end: original };
+    if (next >= position + needleLower.length) return { start: start ?? original, end: original };
     folded = next;
   }
   return null;
+}
+/** 不受系统语言影响；大小写展开的码元区间映射回原文，供片段和高亮共用。 */
+export function findTextRange(text: string, query: string) {
+  const needle = query?.trim().toLowerCase();
+  if (!needle) return null;
+  return findLoweredTextRange(text, needle);
 }
 /** 收缩截取边界以保留完整 Unicode 字符，并保持协议的码元长度上限。 */
 function sliceWholeCharacters(text: string, start: number, end: number) {

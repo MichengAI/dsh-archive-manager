@@ -568,33 +568,58 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
         if (!persistence || typeof persistence.open !== "function") throw new Error("当前宿主不支持只读会话，请打开完整会话查看");
         return (await this.readStoredProjectionSource(persistence, sessionId)).events;
     }
-    /** 已归档与未归档共用正文检索；只读已知会话，不激活或改变归档状态。 */
-    async searchSessionContent(input: unknown) {
+    /** 有界并发检索限定批次会话，保持返回条目与失败列表顺序与输入一致。 */
+    private async searchContentBatch(
+        input: unknown,
+        readMessages: (sessionId: string) => Promise<ReturnType<typeof extractConversation>>,
+        verifyKnown = false
+    ) {
         const { sessionIds, query } = searchInputSchema.parse(input);
-        const items = [], failures = [];
-        for (const sessionId of sessionIds) {
-            try {
-                if (!(await this.sessionKnown(sessionId))) throw new Error("会话不存在，请刷新列表");
-                const messages = extractConversation(await this.readConversationEvents(sessionId));
-                if (!(await this.sessionKnown(sessionId))) throw new Error("会话已移除，请刷新列表");
-                const match = findContentMatch(messages, query);
-                if (match) items.push({ sessionId, ...match });
-            } catch (error) { failures.push({ sessionId, message: errorMessage(error).slice(0, 500) }); }
+        const outcomes: Array<
+            | { ok: true; item?: { sessionId: string; seq: number; snippet: string } }
+            | { ok: false; failure: { sessionId: string; message: string } }
+        > = new Array(sessionIds.length);
+        let cursor = 0;
+        const workerCount = Math.min(4, sessionIds.length);
+        const runWorker = async () => {
+            while (cursor < sessionIds.length) {
+                const index = cursor++;
+                const sessionId = sessionIds[index];
+                try {
+                    if (verifyKnown && !(await this.sessionKnown(sessionId))) throw new Error("会话不存在，请刷新列表");
+                    const messages = await readMessages(sessionId);
+                    if (verifyKnown && !(await this.sessionKnown(sessionId))) throw new Error("会话已移除，请刷新列表");
+                    const match = findContentMatch(messages, query);
+                    outcomes[index] = match ? { ok: true, item: { sessionId, ...match } } : { ok: true };
+                } catch (error) {
+                    outcomes[index] = { ok: false, failure: { sessionId, message: errorMessage(error).slice(0, 500) } };
+                }
+            }
+        };
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        const items: { sessionId: string; seq: number; snippet: string }[] = [];
+        const failures: { sessionId: string; message: string }[] = [];
+        for (const outcome of outcomes) {
+            if (outcome.ok) {
+                if (outcome.item) items.push(outcome.item);
+            } else {
+                failures.push(outcome.failure);
+            }
         }
         return { items, failures };
     }
+    /** 已归档与未归档共用正文检索；只读已知会话，不激活或改变归档状态。 */
+    async searchSessionContent(input: unknown) {
+        return this.searchContentBatch(
+            input,
+            async (sessionId) => extractConversation(await this.readConversationEvents(sessionId)),
+            true
+        );
+    }
     /** 输入为限定批次的归档 ID 和关键词，逐条返回命中或失败。 */
     async searchArchivedContent(input: unknown) {
-		const { sessionIds, query } = searchInputSchema.parse(input);
-		const items = [], failures = [];
-		for (const sessionId of sessionIds) {
-			try {
-				const match = findContentMatch(await this.readArchivedConversation(sessionId), query);
-				if (match) items.push({ sessionId, ...match });
-			} catch (error) { failures.push({ sessionId, message: errorMessage(error).slice(0, 500) }); }
-		}
-		return { items, failures };
-	}
+        return this.searchContentBatch(input, (sessionId) => this.readArchivedConversation(sessionId));
+    }
 	/** 返回最近八条对话或关键词附近的八条，单条最多 2000 字，不写入宿主数据。 */
 	async previewArchivedSession(input: unknown) {
 		const { sessionId, query } = previewInputSchema.parse(input);
