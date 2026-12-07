@@ -2078,3 +2078,45 @@ test('并发正文批量检索保持命中与失败列表的输入顺序', async
  assert.deepEqual(result.items.map((item)=>item.sessionId),[s1,s3]);
  assert.deepEqual(result.failures.map((row)=>row.sessionId),[s2,sUnknown]);
 });
+
+test("批量正文检索以最多 4 路并发读取且不退化为串行", async () => {
+	const ids = Array.from({ length: 6 }, (_, index) => SID(index + 10));
+	const env = buildRoot({ headers: ids.map((id) => header(id)), archived: ids });
+	const registry = await mountWorkspaceRegistry(env);
+	let inFlight = 0;
+	let maxInFlight = 0;
+	let releaseFirstWave;
+	const firstWaveReady = new Promise((resolve) => {
+		releaseFirstWave = resolve;
+	});
+	let released = false;
+	const safetyTimer = setTimeout(() => {
+		if (!released) {
+			released = true;
+			releaseFirstWave();
+		}
+	}, 40);
+	env.persistence.open = async (id) => ({
+		header: header(id),
+		inheritedEventCount: 0,
+		read: async () => {
+			inFlight++;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			if (inFlight >= 4 && !released) {
+				released = true;
+				clearTimeout(safetyTimer);
+				releaseFirstWave();
+			}
+			await firstWaveReady;
+			inFlight--;
+			return { events: [{ seq: 0, type: "user/message", data: { source: { kind: "user" }, content: `并发-${id}` } }] };
+		},
+		close: async () => {},
+	});
+	const result = await registry.searchArchivedContent({ sessionIds: ids, query: "并发" });
+	clearTimeout(safetyTimer);
+	assert.equal(result.items.length, 6);
+	assert.equal(result.failures.length, 0);
+	assert.ok(maxInFlight > 1 && maxInFlight <= 4, `expected 2..4 concurrent reads, got ${maxInFlight}`);
+	assert.equal(maxInFlight, 4);
+});
