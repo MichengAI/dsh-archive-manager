@@ -3740,63 +3740,145 @@ export function startArchiveClient(require: HostRequire) {
 		const CONTENT_SEARCH_BATCH = 20;
 		/** 单次侧栏搜索用于补充检索的总时长上限，避免拖慢搜索框。 */
 		const CONTENT_SEARCH_BUDGET_MS = 1500;
+		/** 与 searchInputSchema 对齐的正文检索关键词上限，超长直接跳过避免服务端无意义校验抛错。 */
+		const CONTENT_SEARCH_MAX_QUERY_CHARS = 200;
+		/** 为单批次请求叠加剩余预算超时与 AbortSignal 竞态，防止慢批次或已取消请求拖慢搜索框。 */
+		function awaitSearchBatchWithBudget<T>(
+			promise: Promise<T>,
+			remainingMs: number,
+			signal?: AbortSignal
+		): Promise<{ kind: "ok"; value: T } | { kind: "timeout" } | { kind: "aborted" }> {
+			if (signal?.aborted === true) return Promise.resolve({ kind: "aborted" });
+			if (remainingMs <= 0) return Promise.resolve({ kind: "timeout" });
+			return new Promise((resolve, reject) => {
+				let settled = false;
+				const cleanup = () => {
+					clearTimeout(timer);
+					signal?.removeEventListener("abort", onAbort);
+				};
+				const onAbort = () => {
+					if (settled) return;
+					settled = true;
+					cleanup();
+					resolve({ kind: "aborted" });
+				};
+				const timer = setTimeout(() => {
+					if (settled) return;
+					settled = true;
+					cleanup();
+					resolve({ kind: "timeout" });
+				}, remainingMs);
+				if (signal) signal.addEventListener("abort", onAbort, { once: true });
+				promise.then(
+					(value) => {
+						if (settled) return;
+						settled = true;
+						cleanup();
+						resolve({ kind: "ok", value });
+					},
+					(error) => {
+						if (settled) return;
+						settled = true;
+						cleanup();
+						reject(error);
+					}
+				);
+			});
+		}
 		/**
 		* 用正文检索补足官方侧栏搜索。
 		*
 		* 官方侧栏搜索走 sessions.search，底层是 FTS5 + unicode61 分词：查询被当作
 		* 一个短语去匹配 token，中文不分词，因此「侧边栏」命中不了 token
 		* 「自带的侧边栏」。本插件的 searchSessionContent 是逐会话字面匹配，正好互补。
-		* 只在官方结果不足时补，且只补未归档、非空白、非子智能体的会话。
+		* 只在官方结果不足时补，按近期活跃优先扫描未归档普通会话（白名单 !row.origin）。
 		* @param ctx - 客户端根上下文。
+		* @param options - 可选预算覆盖，供测试控制超时边界。
 		* @returns 还原原始 search 的清理函数。
 		*/
-		function extendSidebarContentSearch(ctx: ClientContext): () => void {
+		function extendSidebarContentSearch(ctx: ClientContext, options?: { budgetMs?: number }): () => void {
 			const sessions = ctx.sessions;
 			const original = sessions.search;
 			if (typeof original !== "function") return () => {};
-			sessions.search = async (query: string, signal?: AbortSignal) => {
+			const hadOwnSearch = Object.prototype.hasOwnProperty.call(sessions, "search");
+			const budgetMs = typeof options?.budgetMs === "number" && Number.isFinite(options.budgetMs) && options.budgetMs >= 0
+				? options.budgetMs
+				: CONTENT_SEARCH_BUDGET_MS;
+			const wrapped: typeof original = async (query: string, signal?: AbortSignal) => {
+				const isAborted = () => signal?.aborted === true;
 				const result = await original.call(sessions, query, signal);
-				if (!result.ok) return result;
-				const limit = sessions.searchResultLimit;
-				const page = result.value;
+				if (isAborted()) return result;
+				const rawLimit = sessions.searchResultLimit;
+				const limit = typeof rawLimit === "number" && Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 0;
+				// 宿主未开启官方全文索引（openAt: "never"）时 session/search 会返回 ok: false；
+				// 此时仍以空基准页进入正文补充检索，仅在无任何补充命中时保留原失败响应。
+				const page = result.ok ? result.value : { items: [], hasMore: false };
 				const needle = typeof query === "string" ? query.trim() : "";
-				if (needle === "" || page.items.length >= limit) return result;
+				if (limit <= 0 || needle === "" || needle.length > CONTENT_SEARCH_MAX_QUERY_CHARS || page.items.length >= limit) return result;
 				const registry = ctx.get("remote.workspaceRegistry");
 				if (registry === void 0) return result;
-				const snapshot = sessions.list.getSnapshot();
-				const archived = new Set(ctx.workspaces.list.getSnapshot().archivedSessionIds);
-				const seen = new Set(page.items.map(item => item.sessionId));
-				const candidates = snapshot.ids.filter(id => {
-					if (seen.has(id) || archived.has(id)) return false;
-					const row = snapshot.byId[id];
-					return row !== void 0 && !row.blank && row.origin !== "subagent";
-				});
-				if (candidates.length === 0) return result;
-				const added: { sessionId: string; snippet: string }[] = [];
-				const deadline = Date.now() + CONTENT_SEARCH_BUDGET_MS;
-				for (let offset = 0; offset < candidates.length; offset += CONTENT_SEARCH_BATCH) {
-					if (Date.now() > deadline || signal?.aborted === true || page.items.length + added.length >= limit) break;
-					let response: Awaited<ReturnType<typeof registry.searchSessionContent>>;
-					try {
-						response = await registry.searchSessionContent({ sessionIds: candidates.slice(offset, offset + CONTENT_SEARCH_BATCH), query: needle });
-					} catch {
-						// 补充检索失败绝不能影响官方结果：直接停手。
-						break;
+				try {
+					const snapshot = sessions.list?.getSnapshot?.();
+					const ids = snapshot?.ids ?? [];
+					const byId = snapshot?.byId ?? {};
+					const archived = new Set(ctx.workspaces?.list?.getSnapshot?.()?.archivedSessionIds ?? []);
+					const seen = new Set(page.items.map(item => item.sessionId));
+					// 优先白名单保留普通主路径会话（!row.origin），拦截 subagent / side 及未来新增附属枚举。
+					const candidates = ids.filter(id => {
+						if (seen.has(id) || archived.has(id)) return false;
+						const row = byId[id];
+						return row !== void 0 && !row.blank && !row.origin;
+					});
+					if (candidates.length === 0) return result;
+					candidates.sort((a, b) => (byId[b]?.updatedAt ?? 0) - (byId[a]?.updatedAt ?? 0));
+					const added: { sessionId: string; snippet: string }[] = [];
+					const deadline = Date.now() + budgetMs;
+					for (let offset = 0; offset < candidates.length; offset += CONTENT_SEARCH_BATCH) {
+						if (isAborted() || page.items.length + added.length > limit) break;
+						const remaining = deadline - Date.now();
+						if (remaining <= 0) break;
+						let outcome: Awaited<ReturnType<typeof awaitSearchBatchWithBudget<Awaited<ReturnType<typeof registry.searchSessionContent>>>>>;
+						try {
+							outcome = await awaitSearchBatchWithBudget(
+								registry.searchSessionContent({ sessionIds: candidates.slice(offset, offset + CONTENT_SEARCH_BATCH), query: needle }),
+								remaining,
+								signal
+							);
+						} catch {
+							// 补充检索失败绝不能影响官方结果：直接停手。
+							break;
+						}
+						if (outcome.kind !== "ok") break;
+						const response = outcome.value;
+						if (!response.ok) break;
+						const value = response.value as { items?: { sessionId?: string; snippet?: string }[] } | undefined;
+						for (const hit of value?.items ?? []) {
+							const id = hit?.sessionId;
+							if (typeof id !== "string" || seen.has(id) || archived.has(id)) continue;
+							const row = byId[id];
+							if (row === void 0 || row.blank || row.origin) continue;
+							seen.add(id);
+							added.push({ sessionId: id, snippet: typeof hit.snippet === "string" ? hit.snippet : "" });
+						}
 					}
-					if (!response.ok) break;
-					const value = response.value as { items?: { sessionId?: string; snippet?: string }[] } | undefined;
-					for (const hit of value?.items ?? []) {
-						const id = hit?.sessionId;
-						if (typeof id !== "string" || seen.has(id) || archived.has(id)) continue;
-						seen.add(id);
-						added.push({ sessionId: id, snippet: typeof hit.snippet === "string" ? hit.snippet : "" });
-					}
+					if (isAborted() || added.length === 0) return result;
+					const capacity = Math.max(0, limit - page.items.length);
+					return {
+						ok: true,
+						value: {
+							items: [...page.items, ...added.slice(0, capacity)],
+							hasMore: page.hasMore || page.items.length + added.length > limit
+						}
+					};
+				} catch {
+					return result;
 				}
-				if (added.length === 0) return result;
-				return { ok: true, value: { items: [...page.items, ...added.slice(0, Math.max(0, limit - page.items.length))], hasMore: page.hasMore } };
 			};
+			sessions.search = wrapped;
 			return () => {
-				sessions.search = original;
+				if (sessions.search !== wrapped) return;
+				if (hadOwnSearch) sessions.search = original;
+				else delete (sessions as { search?: unknown }).search;
 			};
 		}
 		/**

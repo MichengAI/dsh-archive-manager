@@ -62,34 +62,41 @@ const t = bundle.__test;
 function makeContext(options = {}) {
 	const calls = { search: 0, batches: [] };
 	const official = (options.official ?? [{ sessionId: "native-1", snippet: "native" }]).slice();
+	const defaultSnapshot = {
+		ids: ["native-1", "extra-1", "arch-1", "blank-1", "sub-1"],
+		byId: {
+			"native-1": { sessionId: "native-1" },
+			"extra-1": { sessionId: "extra-1" },
+			"arch-1": { sessionId: "arch-1" },
+			"blank-1": { sessionId: "blank-1", blank: true },
+			"sub-1": { sessionId: "sub-1", origin: "subagent" }
+		}
+	};
 	const sessions = {
-		searchResultLimit: 20,
+		searchResultLimit: "limit" in options ? options.limit : 20,
 		async search() {
 			calls.search += 1;
-			return { ok: true, value: { items: official.slice(), hasMore: false } };
+			if (options.officialResult) return options.officialResult;
+			return { ok: true, value: { items: official.slice(), hasMore: options.hasMore ?? false } };
 		},
 		list: {
-			getSnapshot: () => ({
-				ids: ["native-1", "extra-1", "arch-1", "blank-1", "sub-1"],
-				byId: {
-					"native-1": { sessionId: "native-1" },
-					"extra-1": { sessionId: "extra-1" },
-					"arch-1": { sessionId: "arch-1" },
-					"blank-1": { sessionId: "blank-1", blank: true },
-					"sub-1": { sessionId: "sub-1", origin: "subagent" }
-				}
-			})
+			getSnapshot: () => ("sessionSnapshot" in options ? options.sessionSnapshot : defaultSnapshot)
 		}
 	};
 	const registry = {
 		async searchSessionContent(input) {
 			calls.batches.push(input.sessionIds.slice());
 			assert.ok(input.sessionIds.length >= 1 && input.sessionIds.length <= 20, "每次检索须含 1~20 个会话");
+			if (options.onBatch) return options.onBatch(input, calls.batches.length);
 			if (options.failRegistry) throw new Error("registry boom");
-			return { ok: true, value: { items: options.hits ?? [] } };
+			return { ok: true, value: { items: options.hits ?? [], failures: [] } };
 		}
 	};
-	const workspaces = { list: { getSnapshot: () => ({ archivedSessionIds: options.archived ?? [] }) } };
+	const workspaces = {
+		list: {
+			getSnapshot: () => ("workspaceSnapshot" in options ? options.workspaceSnapshot : { archivedSessionIds: options.archived ?? [] })
+		}
+	};
 	const ctx = {
 		sessions,
 		workspaces,
@@ -179,4 +186,261 @@ test("dispose 还原原始 search", async () => {
 	assert.notEqual(sessions.search, before, "应替换 search");
 	dispose();
 	assert.equal(sessions.search, before, "应还原 search");
+});
+
+test("白名单过滤：origin 为 side 或未知扩展值不参与补充与合并", async () => {
+	const { ctx, sessions, calls } = makeContext({
+		sessionSnapshot: {
+			ids: ["native-1", "extra-1", "side-1", "custom-1"],
+			byId: {
+				"native-1": { sessionId: "native-1" },
+				"extra-1": { sessionId: "extra-1" },
+				"side-1": { sessionId: "side-1", origin: "side" },
+				"custom-1": { sessionId: "custom-1", origin: "future-bg" }
+			}
+		},
+		hits: [
+			{ sessionId: "side-1", snippet: "side hit" },
+			{ sessionId: "custom-1", snippet: "custom hit" },
+			{ sessionId: "extra-1", snippet: "extra hit" }
+		]
+	});
+	const dispose = t.extendSidebarContentSearch(ctx);
+	const result = await sessions.search("侧边栏");
+	assert.deepEqual(result.value.items.map((item) => item.sessionId), ["native-1", "extra-1"]);
+	const scanned = calls.batches.flat();
+	assert.ok(!scanned.includes("side-1"), "origin=side 会话不应被检索");
+	assert.ok(!scanned.includes("custom-1"), "非主路径 origin 会话不应被检索");
+	dispose();
+});
+
+test("补充命中超出 limit 时截断并保留 hasMore: true", async () => {
+	const { ctx, sessions } = makeContext({
+		limit: 3,
+		official: [{ sessionId: "native-1", snippet: "n1" }],
+		sessionSnapshot: {
+			ids: ["native-1", "e1", "e2", "e3", "e4"],
+			byId: {
+				"native-1": { sessionId: "native-1" },
+				e1: { sessionId: "e1" },
+				e2: { sessionId: "e2" },
+				e3: { sessionId: "e3" },
+				e4: { sessionId: "e4" }
+			}
+		},
+		hits: [
+			{ sessionId: "e1", snippet: "h1" },
+			{ sessionId: "e2", snippet: "h2" },
+			{ sessionId: "e3", snippet: "h3" },
+			{ sessionId: "e4", snippet: "h4" }
+		]
+	});
+	const dispose = t.extendSidebarContentSearch(ctx);
+	const result = await sessions.search("侧边栏");
+	assert.equal(result.value.items.length, 3);
+	assert.equal(result.value.hasMore, true, "发生截断时应设置 hasMore: true");
+	dispose();
+});
+
+test("刚凑满 limit 且后续批次仍有命中时，应探测到溢出并置 hasMore: true", async () => {
+	const ids = ["n1", ...Array.from({ length: 25 }, (_, i) => "e-" + i)];
+	const { ctx, sessions } = makeContext({
+		limit: 3,
+		official: [{ sessionId: "n1", snippet: "n1" }],
+		sessionSnapshot: {
+			ids,
+			byId: Object.fromEntries(ids.map((id) => [id, { sessionId: id }]))
+		},
+		onBatch: async (_input, batchNo) => {
+			if (batchNo === 1) {
+				return {
+					ok: true,
+					value: {
+						items: [
+							{ sessionId: "e-0", snippet: "h0" },
+							{ sessionId: "e-1", snippet: "h1" }
+						],
+						failures: []
+					}
+				};
+			}
+			return {
+				ok: true,
+				value: {
+					items: [{ sessionId: "e-20", snippet: "h20" }],
+					failures: []
+				}
+			};
+		}
+	});
+	const dispose = t.extendSidebarContentSearch(ctx);
+	const result = await sessions.search("侧边栏");
+	assert.deepEqual(result.value.items.map((item) => item.sessionId), ["n1", "e-0", "e-1"]);
+	assert.equal(result.value.hasMore, true);
+	dispose();
+});
+
+test("signal 在批次等待中触发 abort 时立刻退出且不回传半截补充结果", async () => {
+	const ac = new AbortController();
+	const ids = Array.from({ length: 30 }, (_, i) => "s-" + i);
+	const { ctx, sessions, calls } = makeContext({
+		official: [{ sessionId: "n1", snippet: "n1" }],
+		sessionSnapshot: { ids, byId: Object.fromEntries(ids.map((id) => [id, { sessionId: id }])) },
+		onBatch: async (_input, batchNo) => {
+			if (batchNo === 1) {
+				ac.abort();
+				return { ok: true, value: { items: [{ sessionId: "s-0", snippet: "partial" }], failures: [] } };
+			}
+			return { ok: true, value: { items: [{ sessionId: "s-25", snippet: "later" }], failures: [] } };
+		}
+	});
+	const dispose = t.extendSidebarContentSearch(ctx);
+	const result = await sessions.search("侧边栏", ac.signal);
+	assert.equal(calls.batches.length, 1);
+	assert.deepEqual(result.value.items.map((item) => item.sessionId), ["n1"], "已取消请求不得返回半截补充命中");
+	dispose();
+});
+
+test("单批等待超出预算时立即截断，不无限阻塞搜索框", async () => {
+	const { ctx, sessions } = makeContext({
+		onBatch: async () => new Promise((resolve) => setTimeout(() => resolve({ ok: true, value: { items: [{ sessionId: "extra-1", snippet: "late" }], failures: [] } }), 400))
+	});
+	const dispose = t.extendSidebarContentSearch(ctx, { budgetMs: 30 });
+	const start = Date.now();
+	const result = await sessions.search("侧边栏");
+	const elapsed = Date.now() - start;
+	assert.ok(elapsed < 250, `应在预算附近迅速返回，实际耗时 ${elapsed}ms`);
+	assert.deepEqual(result.value.items.map((item) => item.sessionId), ["native-1"]);
+	dispose();
+});
+
+test("候选会话按 updatedAt 降序优先扫描最近活跃对话", async () => {
+	const { ctx, sessions, calls } = makeContext({
+		official: [],
+		sessionSnapshot: {
+			ids: ["old", "mid", "recent"],
+			byId: {
+				old: { sessionId: "old", updatedAt: 100 },
+				mid: { sessionId: "mid", updatedAt: 200 },
+				recent: { sessionId: "recent", updatedAt: 300 }
+			}
+		}
+	});
+	const dispose = t.extendSidebarContentSearch(ctx);
+	await sessions.search("侧边栏");
+	assert.deepEqual(calls.batches[0], ["recent", "mid", "old"]);
+	dispose();
+});
+
+test("超 200 字符查询跳过补充，且异常快照不破坏官方搜索", async () => {
+	const { ctx, sessions, calls } = makeContext({
+		workspaceSnapshot: null
+	});
+	const dispose = t.extendSidebarContentSearch(ctx);
+	const longRes = await sessions.search("x".repeat(201));
+	assert.equal(calls.batches.length, 0, "超 200 字符应跳过 RPC");
+	assert.deepEqual(longRes.value.items.map((item) => item.sessionId), ["native-1"]);
+
+	const nullSnapRes = await sessions.search("侧边栏");
+	assert.deepEqual(nullSnapRes.value.items.map((item) => item.sessionId), ["native-1"]);
+	dispose();
+});
+
+test("后装包装器存在时不误覆盖，且原型属性还原不留自有属性", async () => {
+	class ProtoSessions {
+		searchResultLimit = 20;
+		list = { getSnapshot: () => ({ ids: [], byId: {} }) };
+		async search() {
+			return { ok: true, value: { items: [], hasMore: false } };
+		}
+	}
+	const protoSessions = new ProtoSessions();
+	const ctx1 = {
+		sessions: protoSessions,
+		workspaces: { list: { getSnapshot: () => ({ archivedSessionIds: [] }) } },
+		get: () => void 0
+	};
+	const dispose1 = t.extendSidebarContentSearch(ctx1);
+	assert.equal(Object.hasOwn(protoSessions, "search"), true);
+	dispose1();
+	assert.equal(Object.hasOwn(protoSessions, "search"), false, "原型上的方法还原后不应残留实例自有属性");
+	assert.equal(protoSessions.search, ProtoSessions.prototype.search);
+
+	// 交叉卸载顺序：后装 wrapper 不应被先装插件覆盖
+	const disposeA = t.extendSidebarContentSearch(ctx1);
+	const laterWrapper = async () => ({ ok: true, value: { items: [{ sessionId: "later", snippet: "" }], hasMore: false } });
+	protoSessions.search = laterWrapper;
+	disposeA();
+	assert.equal(protoSessions.search, laterWrapper, "后装包装器不应被先装插件清理覆盖");
+});
+
+test("通过真实 Cordis Context apply(ctx) 挂载并正确清理", async () => {
+	const { Context } = statics["@deepseek-ai/cordis"];
+	const root = new Context();
+	class MockClientSessions {
+		searchResultLimit = 20;
+		list = {
+			getSnapshot: () => ({
+				ids: ["n1", "e1", "side-1"],
+				byId: {
+					n1: { sessionId: "n1", updatedAt: 10 },
+					e1: { sessionId: "e1", updatedAt: 20 },
+					"side-1": { sessionId: "side-1", origin: "side", updatedAt: 30 }
+				}
+			}),
+			subscribe: () => () => {}
+		};
+		async search() {
+			return { ok: true, value: { items: [{ sessionId: "n1", snippet: "native" }], hasMore: false } };
+		}
+	}
+	const sessions = new MockClientSessions();
+	const batches = [];
+	root.provide("sessions", sessions);
+	root.provide("workspaces", { list: { getSnapshot: () => ({ items: [], archivedSessionIds: [] }), subscribe: () => () => {} } });
+	root.provide("locale", { register: () => () => {}, bind: () => (k) => k });
+	root.provide("slots", { inject: () => () => {}, entries: () => [], subscribe: () => () => {}, register: () => () => {} });
+	root.provide("remote", { $mount: async () => () => {} });
+	root.provide("remote.workspaceRegistry", {
+		async searchSessionContent(input) {
+			batches.push(input.sessionIds.slice());
+			return { ok: true, value: { items: [{ sessionId: "e1", seq: 1, snippet: "hit" }], failures: [] } };
+		},
+		async favoriteSessions() {
+			return { ok: true, value: { favoriteSessionIds: [] } };
+		}
+	});
+	root.provide("typert", {});
+
+	const fork = root.plugin(bundle);
+	await fork.ready;
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	const res = await sessions.search("侧边栏");
+	assert.deepEqual(batches, [["e1"]]);
+	assert.deepEqual(res.value.items.map((item) => item.sessionId), ["n1", "e1"]);
+	await fork.dispose();
+	assert.equal(Object.hasOwn(sessions, "search"), false);
+	assert.equal(sessions.search, MockClientSessions.prototype.search);
+});
+
+test("官方检索未启用或失败（ok: false）时仍可用正文补充，无补充命中时保留原失败响应", async () => {
+	const disabledError = { ok: false, error: { message: "session search is disabled" } };
+	const hitCtx = makeContext({
+		officialResult: disabledError,
+		hits: [{ sessionId: "extra-1", snippet: "自带的侧边栏" }]
+	});
+	const dispose1 = t.extendSidebarContentSearch(hitCtx.ctx);
+	const okRes = await hitCtx.sessions.search("侧边栏");
+	assert.equal(okRes.ok, true, "官方失败时补充有命中应返回补充结果");
+	assert.deepEqual(okRes.value.items.map((item) => item.sessionId), ["extra-1"]);
+	dispose1();
+
+	const emptyCtx = makeContext({
+		officialResult: disabledError,
+		hits: []
+	});
+	const dispose2 = t.extendSidebarContentSearch(emptyCtx.ctx);
+	const errRes = await emptyCtx.sessions.search("不存在的词");
+	assert.deepEqual(errRes, disabledError, "无补充命中时应原样保留官方失败响应");
+	dispose2();
 });
