@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.4] - 2026-12-07
+
+### Host Compatibility & UX Improvements
+
+- **Full Alignment with DeepSeek Harness `0.2.3-alpha.4`**: Updated host compatibility verification across `0.2.2-rc.1` through `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.3`, and `0.2.3-alpha.4`, and fixed an issue where the custom navigation icon for "Archived Sessions" in Settings could fail to appear on newer hosts.
+- **Deduplicate Workspace Context Menu Archive Entry**: Automatically hides the plugin's "Archive workspace" entry in workspace right-click menus when the host already provides its built-in "Archive all sessions" action, while keeping "Copy directory" and "Open directory". Note that the host's built-in action runs immediately across all unarchived sessions in that workspace (and refuses the batch if any session is still active); for filtered selection, preview, or partial batches, continue using the "Archived Sessions" view in Settings or the sidebar.
+
 ## [1.5.3] - 2026-12-06
 
 ### Bug Fixes & Performance
