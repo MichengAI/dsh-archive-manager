@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Features
+
+- **Content fallback for the host sidebar search**: The built-in sidebar search uses FTS5 with unicode61 tokenization, so a query is matched as one phrase against whole tokens and languages without word separators (for example Chinese) never match an infix — searching `侧边栏` cannot find a message containing `自带的侧边栏`. The plugin now re-scans conversation content for literal substring hits after the official result returns and merges the deduplicated additions. Only unarchived, non-blank, non-subagent sessions are scanned, each search is bounded by a 1.5s budget, endpoint failures fall back silently to the official result, and the original `search` is restored on unload.
 ## [1.5.4] - 2026-12-07
 
 ### Host Compatibility & UX Improvements
