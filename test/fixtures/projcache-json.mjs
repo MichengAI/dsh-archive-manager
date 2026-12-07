@@ -22,7 +22,13 @@ async function waitFor(predicate, describe, budgetMs = 5000) {
 	}
 }
 const { Context, Service } = await import("@deepseek-ai/cordis");
-const { SessionStore } = await import("@deepseek-ai/dsh-session");
+const sessionPkg = await import("@deepseek-ai/dsh-session");
+const { SessionStore } = sessionPkg.SessionStore
+	? sessionPkg
+	: await import("@deepseek-ai/dsh-session-store");
+const sessionDataPkg = sessionPkg.SessionStore
+	? null
+	: await import("@deepseek-ai/dsh-session-data");
 const { SessionProjectionRegistry } = await import("@deepseek-ai/dsh-session-projection");
 const { titleProjectionDefinition } = await import("@deepseek-ai/dsh-session-title");
 const { DomainFacility } = await import("@deepseek-ai/dsh-storage-domain");
@@ -62,7 +68,15 @@ for (const hasTitle of [true, false]) {
 		const events = hasTitle ? [{ type: "session/title", seq: 0, time: 43, data: {
 			title: "会话日志中的标题", messageSeqs: [], source: { kind: "user" },
 		} }] : [];
-		const session = sessions.create(id, { seed: events, meta: header, inheritedEventCount: 0 });
+		let session;
+		if (sessionDataPkg) {
+			const data = new sessionDataPkg.ArraySessionData(sessionPkg.checkSessionLog(id, header, events, 0, "snapshot"));
+			session = sessions.prepare(data, { mode: "create" });
+			sessions.enter(session);
+			sessions.announce(session);
+		} else {
+			session = sessions.create(id, { seed: events, meta: header, inheritedEventCount: 0 });
+		}
 		const expected = hasTitle ? "会话日志中的标题" : null;
 		assert.equal(projections.snapshot(session).values.title, expected);
 		// session/created 触发官方异步落盘；等待该原生路径，不主动调用 cache.put/write。

@@ -469,14 +469,14 @@ test("manifest keeps one DSH peer range; obsolete client-store and client-runtim
 	assert.ok(dshPeerRanges.length > 0);
 	assert.equal(new Set(dshPeerRanges).size, 1);
 	assert.equal(dshPeerRanges[0], ">=0.2.2-rc.1 <0.3.0-0");
-	for (const version of ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.2.3-alpha.1", "0.2.3-alpha.2", "0.2.3-alpha.3", "0.2.9"]) {
+	for (const version of ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.2.3-alpha.1", "0.2.3-alpha.2", "0.2.3-alpha.3", "0.2.3-alpha.4", "0.2.9"]) {
 		assert.ok(semver.satisfies(version, dshPeerRanges[0], { includePrerelease: true }), `peer 范围必须接纳 0.2.2 代际版本 ${version}`);
 	}
 	for (const version of ["0.1.0-rc.8", "0.1.1-rc.2", "0.1.2-rc.1", "0.1.5-rc.1", "0.1.5-rc.2", "0.1.5-rc.3", "0.1.6-alpha.1", "0.1.6-alpha.2", "0.1.7-alpha.1", "0.1.7-rc.1", "0.1.7-rc.2", "0.2.0-rc.1", "0.2.0-rc.2", "0.2.1-rc.1", "0.2.1-rc.5", "0.2.0-alpha.1", "0.3.0-alpha.1", "0.3.0-rc.1", "0.3.0", "1.0.0"]) {
 		assert.equal(semver.satisfies(version, dshPeerRanges[0], { includePrerelease: true }), false, `不接纳超出 0.2 代际版本 ${version}`);
 	}
 	assert.ok(dshDevelopmentVersions.length > 0);
-	assert.deepEqual([...new Set(dshDevelopmentVersions)], ["0.2.3-alpha.3"]);
+	assert.deepEqual([...new Set(dshDevelopmentVersions)], ["0.2.3-alpha.4"]);
 	assert.equal(PACKAGE_MANIFEST.peerDependencies?.["@deepseek-ai/dsh-client-store"], undefined);
 	assert.equal(PACKAGE_MANIFEST.peerDependenciesMeta?.["@deepseek-ai/dsh-client-store"], undefined);
 	assert.equal(PACKAGE_MANIFEST.peerDependenciesMeta?.["@deepseek-ai/dsh-client-runtime"], undefined);
@@ -1229,4 +1229,443 @@ test("deleteSession 与 deleteArchivedSessions 在宿主删除返回后立即完
 	releaseRefresh();
 	await new Promise((r) => setTimeout(r, 10));
 	assert.equal(reportedRefreshError, "background refresh failed", "后台刷新失败后必须通过回调补报");
+});
+
+test("settings.section.icon 在 settings/describe 异步就绪晚于 settings.section 声明时仍能注册，且旧宿主不阻塞 settings.section", async () => {
+	const declared = new Set(["settings.section"]);
+	const injectCallbacks = new Map();
+	const registered = [];
+
+	const fakeContext = {
+		locale: { register: () => {}, bind: () => (k) => k },
+		workspaces: { list: { getSnapshot: () => ({ items: [], archivedSessionIds: [] }) }, on: () => () => {} },
+		sessions: { list: { getSnapshot: () => ({ ids: [], byId: {} }) } },
+		slots: {
+			inject: (slotName, cb) => {
+				injectCallbacks.set(slotName, cb);
+				if (declared.has(slotName)) {
+					return cb();
+				}
+				return () => {};
+			},
+			register: (opts, comp) => {
+				if (!declared.has(opts.name)) {
+					throw new Error(`slot "${opts.name}" is not declared`);
+				}
+				registered.push({ opts, comp });
+				return () => {};
+			},
+			entries: () => [],
+		},
+		effect: (fn) => fn(),
+		get: () => undefined,
+		on: () => () => {},
+	};
+
+	await bundle.apply(fakeContext);
+
+	// 此时仅 settings.section 已声明，settings.section.icon 尚未声明
+	assert.equal(
+		registered.some((item) => item.opts.name === "settings.section" && item.opts.id === "archive-manager"),
+		true,
+		"settings.section.icon 未声明时 settings.section 必须照常注册",
+	);
+
+	// 模拟 0.2.3-alpha.4 中 whenAccess('settings/describe') 异步完成并声明 settings.section.icon
+	declared.add("settings.section.icon");
+	const iconCb = injectCallbacks.get("settings.section.icon");
+	assert.equal(typeof iconCb, "function", "必须通过 ctx.slots.inject('settings.section.icon', ...) 订阅异步声明");
+	iconCb();
+
+	const iconEntry = registered.find((item) => item.opts.name === "settings.section.icon" && item.opts.id === "archive-manager");
+	assert.ok(iconEntry, "延迟声明 settings.section.icon 后必须注册 ArchiveNavIcon");
+	assert.equal(typeof iconEntry.comp, "function");
+});
+
+test("settings.section.icon 同批声明（旧宿主）与撤销再声明（重挂载）均能正常注册与复位", async () => {
+	const declared = new Set(["settings.section", "settings.section.icon"]);
+	const injectCallbacks = new Map();
+	const injectCleanups = new Map();
+	const registered = [];
+	let iconUnregisterCalls = 0;
+
+	const fakeContext = {
+		locale: { register: () => {}, bind: () => (k) => k },
+		workspaces: { list: { getSnapshot: () => ({ items: [], archivedSessionIds: [] }) }, on: () => () => {} },
+		sessions: { list: { getSnapshot: () => ({ ids: [], byId: {} }) } },
+		slots: {
+			inject: (slotName, cb) => {
+				injectCallbacks.set(slotName, cb);
+				if (declared.has(slotName)) {
+					const cleanup = cb();
+					injectCleanups.set(slotName, cleanup);
+					return cleanup;
+				}
+				return () => {};
+			},
+			register: (opts, comp) => {
+				if (!declared.has(opts.name)) {
+					throw new Error(`slot "${opts.name}" is not declared`);
+				}
+				registered.push({ opts, comp });
+				return () => {
+					if (opts.name === "settings.section.icon") {
+						iconUnregisterCalls += 1;
+					}
+				};
+			},
+			entries: () => [],
+		},
+		effect: (fn) => fn(),
+		get: () => undefined,
+		on: () => () => {},
+	};
+
+	await bundle.apply(fakeContext);
+
+	// 1. 同批声明时两者都应立即注册
+	assert.equal(
+		registered.filter((item) => item.opts.name === "settings.section" && item.opts.id === "archive-manager").length,
+		1,
+		"同批声明时 settings.section 必须立即注册",
+	);
+	assert.equal(
+		registered.filter((item) => item.opts.name === "settings.section.icon" && item.opts.id === "archive-manager").length,
+		1,
+		"同批声明时 settings.section.icon 必须立即注册",
+	);
+
+	// 2. 撤销 settings.section.icon 声明：必须卸载已注册图标并复位状态
+	const iconCleanup = injectCleanups.get("settings.section.icon");
+	assert.equal(typeof iconCleanup, "function");
+	iconCleanup();
+	assert.equal(iconUnregisterCalls, 1, "撤销 settings.section.icon 时必须调用对应的注销回调");
+
+	// 3. 重新声明 settings.section.icon：必须允许重新挂载
+	const iconCb = injectCallbacks.get("settings.section.icon");
+	assert.equal(typeof iconCb, "function");
+	iconCb();
+	assert.equal(
+		registered.filter((item) => item.opts.name === "settings.section.icon" && item.opts.id === "archive-manager").length,
+		2,
+		"撤销后重新声明 settings.section.icon 必须能够再次注册",
+	);
+});
+
+test("DSH 0.2.3-alpha.4+ 工作区原生提供 archiveAllSessions 时，隐藏插件右键工作区归档项并保留路径操作", async () => {
+	assert.equal(typeof t.hasNativeWorkspaceArchive, "function", "hasNativeWorkspaceArchive 必须暴露到 __test");
+	assert.equal(t.hasNativeWorkspaceArchive({ archiveAllSessions: async () => [] }), true);
+	assert.equal(t.hasNativeWorkspaceArchive({ archiveAllSessions: "not-a-function" }), false);
+	assert.equal(t.hasNativeWorkspaceArchive({}), false);
+	assert.equal(t.hasNativeWorkspaceArchive(null), false);
+	assert.equal(t.hasNativeWorkspaceArchive(undefined), false);
+
+	const registeredMenus = [];
+	const fakeContext = {
+		workspaces: {
+			list: {
+				getSnapshot: () => ({
+					items: [
+						{ workspaceId: "w1", path: "/test/w1", sessionIds: ["s1", "s2"] },
+						{ workspaceId: "w2", sessionIds: ["s3"] },
+					],
+					archivedSessionIds: [],
+				}),
+			},
+			archiveSession: async () => {},
+			archiveAllSessions: async () => [],
+			unarchiveSession: async () => {},
+		},
+		sessions: {
+			list: {
+				getSnapshot: () => ({
+					byId: {
+						s1: { id: "s1", title: "Task 1" },
+						s2: { id: "s2", title: "Task 2" },
+						s3: { id: "s3", title: "Task 3" },
+					},
+				}),
+			},
+		},
+		locale: {
+			register: () => () => {},
+			bind: () => (key) => key,
+		},
+		slots: {
+			inject: () => () => {},
+			register: () => () => {},
+			entries: (name) => (name === "contextMenu.content" ? [{ children: {} }] : []),
+		},
+		effect: (fn) => fn(),
+		get: (name) => {
+			if (name === "contextMenus") {
+				return {
+					register: (definition) => {
+						registeredMenus.push(definition);
+						return () => {};
+					},
+				};
+			}
+			return undefined;
+		},
+	};
+
+	await bundle.apply(fakeContext);
+
+	const wsContribution = registeredMenus.find((m) => m.id === "archive-manager.workspace-actions");
+	assert.ok(wsContribution, "工作区原生菜单贡献项必须注册");
+
+	const withPath = wsContribution.resolve({ workspaceId: "w1", path: "/test/w1", displayTitle: "Test WS" });
+	assert.deepEqual(
+		withPath.map((entry) => entry.id),
+		["copy-workspace-path", "open-in-explorer"],
+		"宿主原生提供 archiveAllSessions 时不得再输出插件 archive-workspace 菜单项",
+	);
+
+	const withoutPath = wsContribution.resolve({ workspaceId: "w2", displayTitle: "No Path WS" });
+	assert.deepEqual(withoutPath, [], "无工作区路径且原生接管批量归档时，插件工作区菜单应为空");
+});
+
+test("DOM 兜底工作区右键菜单注入：旧宿主保留 [copy, explorer, archive, delete] 顺序，原生提供 archiveAllSessions 时隐藏归档项", async () => {
+	const runDomFallbackCase = async ({ withNativeArchive }) => {
+		const previous = {
+			document: globalThis.document,
+			observer: globalThis.MutationObserver,
+			raf: globalThis.requestAnimationFrame,
+		};
+		const listeners = new Map();
+		const observers = [];
+		const effectCleanups = [];
+
+		const makeNode = (tagName) => {
+			const node = {
+				nodeType: 1,
+				tagName: tagName.toUpperCase(),
+				className: "",
+				textContent: "",
+				innerHTML: "",
+				role: "",
+				type: "",
+				disabled: false,
+				style: {},
+				dataset: {},
+				attributes: new Map(),
+				children: [],
+				parentElement: null,
+				parentNode: null,
+				isConnected: true,
+				setAttribute(k, v) {
+					this.attributes.set(k, String(v));
+					if (k === "role") this.role = String(v);
+				},
+				getAttribute(k) {
+					if (k === "role") return this.role || this.attributes.get(k) || null;
+					return this.attributes.get(k) ?? null;
+				},
+				append(...items) {
+					for (const child of items) {
+						child.parentElement = this;
+						child.parentNode = this;
+						this.children.push(child);
+					}
+				},
+				appendChild(child) {
+					this.append(child);
+					return child;
+				},
+				insertBefore(newNode, refNode) {
+					newNode.parentElement = this;
+					newNode.parentNode = this;
+					const idx = this.children.indexOf(refNode);
+					if (idx === -1) this.children.push(newNode);
+					else this.children.splice(idx, 0, newNode);
+					return newNode;
+				},
+				remove() {
+					const p = this.parentNode;
+					if (p && Array.isArray(p.children)) {
+						const idx = p.children.indexOf(this);
+						if (idx !== -1) p.children.splice(idx, 1);
+					}
+					this.isConnected = false;
+				},
+				addEventListener() {},
+				matches(sel) {
+					if (sel === '[role="menu"]') return this.getAttribute("role") === "menu";
+					if (sel === "[data-row-key]") return this.attributes.has("data-row-key");
+					return false;
+				},
+				closest(sel) {
+					let cur = this;
+					while (cur) {
+						if (cur.matches?.(sel)) return cur;
+						cur = cur.parentElement;
+					}
+					return null;
+				},
+				querySelector(sel) {
+					return this.querySelectorAll(sel)[0] ?? null;
+				},
+				querySelectorAll(sel) {
+					const out = [];
+					const walk = (root) => {
+						for (const child of root.children) {
+							if (sel === 'button[role="menuitem"]' && child.tagName === "BUTTON" && child.getAttribute("role") === "menuitem") out.push(child);
+							else if (sel === "span" && child.tagName === "SPAN") out.push(child);
+							else if (sel === ".title" && child.className.split(/\s+/).includes("title")) out.push(child);
+							else if (sel.includes("data-dsham-archive-workspace") && child.dataset?.dshamArchiveWorkspace === "true") out.push(child);
+							else if (sel.includes("data-dsham-copy-workspace-path") && child.dataset?.dshamCopyWorkspacePath === "true") out.push(child);
+							else if (sel.includes("data-dsham-open-explorer") && child.dataset?.dshamOpenExplorer === "true") out.push(child);
+							walk(child);
+						}
+					};
+					walk(this);
+					return out;
+				},
+			};
+			return node;
+		};
+
+		const body = makeNode("body");
+		const wsRow = makeNode("div");
+		wsRow.setAttribute("data-row-key", "workspace:w1");
+		const wsTitle = makeNode("span");
+		wsTitle.className = "title";
+		wsTitle.textContent = "WS One";
+		wsRow.append(wsTitle);
+		body.append(wsRow);
+
+		const menu = makeNode("div");
+		menu.setAttribute("role", "menu");
+		const makeMenuRow = (label, cls) => {
+			const wrap = makeNode("div");
+			wrap.className = "menu-wrap";
+			const btn = makeNode("button");
+			btn.setAttribute("role", "menuitem");
+			btn.className = cls;
+			btn.textContent = label;
+			const icon = makeNode("span");
+			icon.className = "menu-icon";
+			const text = makeNode("span");
+			text.className = "menu-label";
+			text.textContent = label;
+			btn.append(icon, text);
+			wrap.append(btn);
+			return wrap;
+		};
+		menu.append(makeMenuRow("重命名", "menu-item"), makeMenuRow("删除工作区", "menu-item danger"));
+
+		let menuMounted = false;
+		globalThis.document = {
+			body,
+			head: makeNode("head"),
+			baseURI: "http://127.0.0.1/",
+			getElementById: () => null,
+			createElement: (tag) => makeNode(tag),
+			addEventListener: (ev, fn) => {
+				const arr = listeners.get(ev) ?? [];
+				arr.push(fn);
+				listeners.set(ev, arr);
+			},
+			removeEventListener: (ev, fn) => {
+				const arr = listeners.get(ev) ?? [];
+				listeners.set(ev, arr.filter((f) => f !== fn));
+			},
+			querySelector: (sel) => {
+				if (sel === '[role="menu"]') return menuMounted ? menu : null;
+				return null;
+			},
+			querySelectorAll: (sel) => {
+				if (sel === '[role="menu"]') return menuMounted ? [menu] : [];
+				if (sel.includes("data-dsham-archive-workspace")) {
+					return menuMounted ? menu.querySelectorAll(sel) : [];
+				}
+				return [];
+			},
+		};
+		globalThis.MutationObserver = class {
+			constructor(cb) {
+				this.cb = cb;
+				this.disconnected = false;
+				observers.push(this);
+			}
+			observe() {}
+			disconnect() {
+				this.disconnected = true;
+			}
+		};
+		globalThis.requestAnimationFrame = (fn) => {
+			fn();
+			return 1;
+		};
+
+		try {
+			const fakeContext = {
+				workspaces: {
+					list: {
+						getSnapshot: () => ({
+							items: [{ workspaceId: "w1", path: "/test/w1", sessionIds: ["s1"] }],
+							archivedSessionIds: [],
+						}),
+					},
+					archiveSession: async () => {},
+					...(withNativeArchive ? { archiveAllSessions: async () => [] } : {}),
+				},
+				sessions: {
+					list: {
+						getSnapshot: () => ({
+							byId: { s1: { id: "s1", title: "Task 1" } },
+						}),
+					},
+				},
+				locale: { register: () => {}, bind: () => (k) => k },
+				slots: { inject: () => () => {}, register: () => () => {}, entries: () => [] },
+				effect: (fn) => {
+					const d = fn();
+					if (typeof d === "function") effectCleanups.push(d);
+				},
+				get: () => undefined,
+			};
+
+			await bundle.apply(fakeContext);
+
+			// 模拟用户在侧栏工作区行按下右键，随后宿主渲染出 [role="menu"]
+			for (const fn of listeners.get("pointerdown") ?? []) {
+				fn({ target: wsTitle });
+			}
+			menuMounted = true;
+			body.append(menu);
+			for (const obs of observers) {
+				obs.cb([{ type: "childList", addedNodes: [menu] }]);
+			}
+
+			const buttons = menu.querySelectorAll('button[role="menuitem"]');
+			const order = buttons.map((btn) => {
+				if (btn.dataset.dshamCopyWorkspacePath === "true") return "copy";
+				if (btn.dataset.dshamOpenExplorer === "true") return "explorer";
+				if (btn.dataset.dshamArchiveWorkspace === "true") return "archive";
+				return btn.textContent;
+			});
+
+			for (const cleanup of effectCleanups) cleanup();
+			const remainingInjected = menu.querySelectorAll('[data-dsham-archive-workspace="true"], [data-dsham-copy-workspace-path="true"], [data-dsham-open-explorer="true"]').length;
+			return { order, remainingInjected, allDisconnected: observers.every((o) => o.disconnected) };
+		} finally {
+			globalThis.document = previous.document;
+			if (previous.observer === undefined) delete globalThis.MutationObserver;
+			else globalThis.MutationObserver = previous.observer;
+			if (previous.raf === undefined) delete globalThis.requestAnimationFrame;
+			else globalThis.requestAnimationFrame = previous.raf;
+		}
+	};
+
+	const legacy = await runDomFallbackCase({ withNativeArchive: false });
+	assert.deepEqual(legacy.order, ["重命名", "copy", "explorer", "archive", "删除工作区"]);
+	assert.equal(legacy.remainingInjected, 0, "卸载后 DOM 注入的工作区菜单项必须全部清理");
+	assert.equal(legacy.allDisconnected, true);
+
+	const native = await runDomFallbackCase({ withNativeArchive: true });
+	assert.deepEqual(native.order, ["重命名", "copy", "explorer", "删除工作区"], "原生存在 archiveAllSessions 时 DOM 兜底路径不得注入 archive-workspace");
+	assert.equal(native.remainingInjected, 0);
+	assert.equal(native.allDisconnected, true);
 });

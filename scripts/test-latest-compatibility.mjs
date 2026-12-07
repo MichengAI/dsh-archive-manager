@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { cordisTestDependencies, hostTestOverrides } from "./host-test-dependencies.mjs";
+import { cordisTestDependencies, hasSessionDataSplit, hostTestOverrides } from "./host-test-dependencies.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const isolated = await mkdtemp(join(tmpdir(), "dsh-am-latest-compat-"));
@@ -21,7 +21,9 @@ function run(command, args, env = process.env) {
 }
 try {
 	const dependencies = Object.fromEntries([
-		"session", "session-persistence", "session-persistence-jsonl", "session-format-catalog", "session-format-v3-to-v4", "session-query", "session-projection", "session-projection-cache", "workspace", "spill-local", "typert-protocol", "typert-registry"
+		"session",
+		...(hasSessionDataSplit(version) ? ["session-data", "session-data-persisted", "session-store"] : []),
+		"session-persistence", "session-persistence-jsonl", "session-format-catalog", "session-format-v3-to-v4", "session-query", "session-projection", "session-projection-cache", "workspace", "spill-local", "typert-protocol", "typert-registry"
 	].map((name) => [`@deepseek-ai/dsh-${name}`, version]));
 	const cordisVersion = manifest.devDependencies["@deepseek-ai/cordis"];
 	Object.assign(dependencies, cordisTestDependencies(cordisVersion));

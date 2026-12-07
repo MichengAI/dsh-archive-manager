@@ -8,7 +8,13 @@ import { registerHooks } from 'node:module';
 import { assertIsolatedHost } from '../helpers/isolated-host.mjs';
 assertIsolatedHost();
 const { Context, Service } = await import('@deepseek-ai/cordis');
-const { SessionStore } = await import('@deepseek-ai/dsh-session');
+const sessionPkg = await import('@deepseek-ai/dsh-session');
+const { SessionStore } = sessionPkg.SessionStore
+  ? sessionPkg
+  : await import('@deepseek-ai/dsh-session-store');
+const sessionDataPkg = sessionPkg.SessionStore
+  ? null
+  : await import('@deepseek-ai/dsh-session-data');
 const { DomainFacility } = await import('@deepseek-ai/dsh-storage-domain');
 const { JsonStorageBackend } = await import('@deepseek-ai/dsh-storage-json');
 const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection');
@@ -38,7 +44,14 @@ async function setup(t) {
   const registry = new ArchiveWorkspaceRegistry(ctx); await registry[Service.init]();
   t.after(async () => { await domains.closeAll(); await backend.close(); await rm(root, { recursive: true, force: true }); });
   async function create(createdAt = 42, title) {
-    const prepared = sessions.prepare('issue88-cold', { meta: { createdAt } });
+    const prepared = sessionDataPkg
+      ? sessions.prepare(
+          new sessionDataPkg.ArraySessionData(
+            sessionPkg.checkSessionLog('issue88-cold', sessionPkg.buildSessionHeader('issue88-cold', { createdAt }), undefined, undefined, 'snapshot')
+          ),
+          { mode: 'create' }
+        )
+      : sessions.prepare('issue88-cold', { meta: { createdAt } });
     const writer = await persistence.create(prepared.header);
     if (title) await writer.append([{ type: 'session/title', seq: 0, time: 43, data: { title, messageSeqs: [], source: { kind: 'user' } } }]);
     await writer.flush(); await writer.close();

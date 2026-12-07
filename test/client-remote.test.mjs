@@ -74,6 +74,11 @@ const contribution = archiveManager.__test.ARCHIVE_MANAGER_REMOTE;
 const calls = [];
 const root = new Context();
 root.provide("connection", {
+	interactions: "none",
+	generation: {
+		getSnapshot: () => undefined,
+		subscribe: () => () => {},
+	},
 	registerGenerationSource() {
 		return () => {};
 	},
@@ -81,6 +86,9 @@ root.provide("connection", {
 		return { stop() {} };
 	},
 	rpc: {
+		open() {
+			throw new Error("stream transport not mocked in unary RPC test");
+		},
 		async call(channel, endpoint, payload, signal) {
 			calls.push({ channel, endpoint, payload, signal });
 			const value = endpoint === "workspaceRegistry/deleteSession" ? { deleted: true }

@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import test from 'node:test'
 import { getSidebarFavoriteStar, setSidebarFavoriteStar, getSidebarEntry, setSidebarEntry } from '../src/plugin-settings.ts'
 import { apply as applyPlugin } from '../src/index.ts'
+import { listenOnFetchablePort } from './helpers/safe-listen.mjs'
 
 test('Issue 99: 侧栏收藏星标配置项、持久化与 HTTP API', async () => {
   const temporary = await mkdtemp(join(tmpdir(), 'dsh-archive-star-test-'))
@@ -66,13 +67,7 @@ test('Issue 99: 侧栏收藏星标配置项、持久化与 HTTP API', async () =
       res.writeHead(404)
       res.end()
     })
-    const port = await new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', () => {
-        const addr = server.address()
-        resolve(addr && typeof addr === 'object' ? addr.port : 0)
-      })
-    })
+    const port = await listenOnFetchablePort(server)
     const baseUrl = `http://127.0.0.1:${port}/api/michengai/dsh-archive-manager/sidebar-favorite-star`
     const headers = { 'content-type': 'application/json', 'x-michengai-archive-settings': '1' }
 

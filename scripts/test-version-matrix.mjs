@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { cordisTestDependencies, hostTestOverrides } from "./host-test-dependencies.mjs";
+import { cordisTestDependencies, hasSessionDataSplit, hostTestOverrides } from "./host-test-dependencies.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
@@ -17,6 +17,7 @@ const profiles = [
 	{ version: "0.2.2-rc.5", cordis: "4.1.0", latest: true },
 	{ version: "0.2.3-alpha.2", cordis: "4.2.0-alpha.1", latest: true },
 	{ version: "0.2.3-alpha.3", cordis: "4.2.0-alpha.2", latest: true },
+	{ version: "0.2.3-alpha.4", cordis: "4.2.0-alpha.3", latest: true },
 ];
 const npm = process.platform === "win32" ? process.execPath : "npm";
 const npmPrefix = process.platform === "win32" ? [join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")] : [];
@@ -33,17 +34,20 @@ function run(command, args, cwd, env = process.env) {
 	});
 }
 
-if (manifest.devDependencies["@deepseek-ai/dsh-session"] !== "0.2.3-alpha.3") {
-	throw new Error(`开发依赖基线必须钉为 0.2.3-alpha.3，实际 ${manifest.devDependencies["@deepseek-ai/dsh-session"]}`);
+if (manifest.devDependencies["@deepseek-ai/dsh-session"] !== "0.2.3-alpha.4") {
+	throw new Error(`开发依赖基线必须钉为 0.2.3-alpha.4，实际 ${manifest.devDependencies["@deepseek-ai/dsh-session"]}`);
 }
+const sessionSplitPackages = new Set(["@deepseek-ai/dsh-session-data", "@deepseek-ai/dsh-session-data-persisted", "@deepseek-ai/dsh-session-store"]);
 const failures = [];
 for (const profile of profiles) {
 	const isolated = await mkdtemp(join(tmpdir(), "dsh-am-matrix-"));
 	console.log(`\nDSH ${profile.version} / Cordis ${profile.cordis}：安装隔离依赖并执行全量回归`);
 	try {
+		const splitSessionData = hasSessionDataSplit(profile.version);
 		const dependencies = {};
 		for (const [name, pinned] of Object.entries(manifest.devDependencies)) {
 			if (name === "@deepseek-ai/dsh-error" && profile.version === "0.2.2-rc.1") continue;
+			if (sessionSplitPackages.has(name) && !splitSessionData) continue;
 			dependencies[name] = name.startsWith("@deepseek-ai/dsh-") ? profile.version : pinned;
 		}
 		Object.assign(dependencies, cordisTestDependencies(profile.cordis));

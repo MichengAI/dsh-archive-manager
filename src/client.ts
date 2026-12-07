@@ -39,6 +39,10 @@ export function startArchiveClient(require: HostRequire) {
 				return false;
 			}
 		}
+		/** 宿主提供原生工作区批量归档时隐藏插件右键归档项，避免同位置出现重复操作。 */
+		function hasNativeWorkspaceArchive(workspaces: Pick<Workspaces, "archiveAllSessions"> | null | undefined): boolean {
+			return typeof workspaces?.archiveAllSessions === "function";
+		}
 		/**
 		 * 移动会话菜单依赖宿主 MenuSurface 与 MenuItemButton。
 		 * MenuSurface 是 forwardRef 组件（运行时是对象而不是函数），所以只判空、不做 typeof。
@@ -4734,7 +4738,7 @@ export function startArchiveClient(require: HostRequire) {
 					}
 					const menus = document.querySelectorAll<HTMLElement>('[role="menu"]');
 					for (const menu of menus) {
-						if (menu.querySelector('[data-dsham-archive-workspace="true"]')) continue;
+						if (menu.querySelector('[data-dsham-archive-workspace="true"], [data-dsham-copy-workspace-path="true"], [data-dsham-open-explorer="true"]')) continue;
 
 						const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'));
 						if (items.length === 0) continue;
@@ -4754,55 +4758,59 @@ export function startArchiveClient(require: HostRequire) {
 						const wsItems = ctx.workspaces.list?.getSnapshot?.()?.items ?? [];
 						const wsItem = wsItems.find((w) => w.workspaceId === currentWs.workspaceId);
 						const wsPath = wsItem?.path ?? wsItem?.cwd;
-
-						const candidateIds = workspaceCandidateIds(currentWs.workspaceId);
-						const count = candidateIds.length;
-
-						const archiveWrap = document.createElement("div");
-						archiveWrap.className = deleteWrap.className;
-
 						const cleanItemClassName = normalItem.className.split(/\s+/).filter((name) => !/(?:^|[_-])danger(?:$|[_-])/i.test(name)).join(" ");
-						const archiveBtn = document.createElement("button");
-						archiveBtn.type = "button";
-						archiveBtn.setAttribute("role", "menuitem");
-						archiveBtn.dataset.dshamArchiveWorkspace = "true";
-						// 复用普通项的类名；即使兜底项是 danger，也剔除 danger 类，避免归档项显示为危险红。
-						archiveBtn.className = cleanItemClassName;
-
 						const iconRef = normalItem.querySelector("span");
 						const labelRef = normalItem.querySelectorAll("span")[1];
 
-						const iconSpan = document.createElement("span");
-						iconSpan.setAttribute("aria-hidden", "true");
-						if (iconRef?.className) iconSpan.className = iconRef.className;
-						iconSpan.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 2.5H2.5C1.94772 2.5 1.5 2.94772 1.5 3.5V4.5C1.5 5.05228 1.94772 5.5 2.5 5.5H13.5C14.0523 5.5 14.5 5.05228 14.5 4.5V3.5C14.5 2.94772 14.0523 2.5 13.5 2.5Z"/><path d="M2.5 5.5V13.5C2.5 13.7652 2.60536 14.0196 2.79289 14.2071C2.98043 14.3946 3.23478 14.5 3.5 14.5H12.5C12.7652 14.5 13.0196 14.3946 13.2071 14.2071C13.3946 14.0196 13.5 13.7652 13.5 13.5V5.5"/><path d="M6.5 9.5H9.5"/></svg>`;
+						if (!hasNativeWorkspaceArchive(ctx.workspaces)) {
+							const candidateIds = workspaceCandidateIds(currentWs.workspaceId);
+							const count = candidateIds.length;
 
-						const textSpan = document.createElement("span");
-						if (labelRef?.className) textSpan.className = labelRef.className;
-						textSpan.textContent = t("menu.archiveWorkspace");
+							const archiveWrap = document.createElement("div");
+							archiveWrap.className = deleteWrap.className;
 
-						archiveBtn.append(iconSpan, textSpan);
-						archiveWrap.append(archiveBtn);
+							const archiveBtn = document.createElement("button");
+							archiveBtn.type = "button";
+							archiveBtn.setAttribute("role", "menuitem");
+							archiveBtn.dataset.dshamArchiveWorkspace = "true";
+							// 复用普通项的类名；即使兜底项是 danger，也剔除 danger 类，避免归档项显示为危险红。
+							archiveBtn.className = cleanItemClassName;
 
-						if (count === 0) {
-							archiveBtn.disabled = true;
-							archiveBtn.style.opacity = "0.5";
-							archiveBtn.style.cursor = "not-allowed";
-						}
+							const iconSpan = document.createElement("span");
+							iconSpan.setAttribute("aria-hidden", "true");
+							if (iconRef?.className) iconSpan.className = iconRef.className;
+							iconSpan.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 2.5H2.5C1.94772 2.5 1.5 2.94772 1.5 3.5V4.5C1.5 5.05228 1.94772 5.5 2.5 5.5H13.5C14.0523 5.5 14.5 5.05228 14.5 4.5V3.5C14.5 2.94772 14.0523 2.5 13.5 2.5Z"/><path d="M2.5 5.5V13.5C2.5 13.7652 2.60536 14.0196 2.79289 14.2071C2.98043 14.3946 3.23478 14.5 3.5 14.5H12.5C12.7652 14.5 13.0196 14.3946 13.2071 14.2071C13.3946 14.0196 13.5 13.7652 13.5 13.5V5.5"/><path d="M6.5 9.5H9.5"/></svg>`;
 
-						archiveBtn.addEventListener("click", (e) => {
-							e.preventDefault();
-							e.stopPropagation();
-							// 菜单打开期间会话/归档状态可能变化，点击时重新计算，避免确认框计数过期。
-							const freshCount = workspaceCandidateIds(currentWs.workspaceId).length;
-							if (freshCount === 0) return;
-							document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-							publishArchiveWsTarget({
-								workspaceId: currentWs.workspaceId,
-								title: currentWs.title,
-								count: freshCount
+							const textSpan = document.createElement("span");
+							if (labelRef?.className) textSpan.className = labelRef.className;
+							textSpan.textContent = t("menu.archiveWorkspace");
+
+							archiveBtn.append(iconSpan, textSpan);
+							archiveWrap.append(archiveBtn);
+
+							if (count === 0) {
+								archiveBtn.disabled = true;
+								archiveBtn.style.opacity = "0.5";
+								archiveBtn.style.cursor = "not-allowed";
+							}
+
+							archiveBtn.addEventListener("click", (e) => {
+								e.preventDefault();
+								e.stopPropagation();
+								// 菜单打开期间会话/归档状态可能变化，点击时重新计算，避免确认框计数过期。
+								const freshCount = workspaceCandidateIds(currentWs.workspaceId).length;
+								if (freshCount === 0) return;
+								document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+								publishArchiveWsTarget({
+									workspaceId: currentWs.workspaceId,
+									title: currentWs.title,
+									count: freshCount
+								});
 							});
-						});
+
+							deleteWrap.parentNode?.insertBefore(archiveWrap, deleteWrap);
+							injectedItems.set(archiveBtn, { workspaceId: currentWs.workspaceId });
+						}
 
 						if (wsPath) {
 							const copyWrap = document.createElement("div");
@@ -4874,12 +4882,10 @@ export function startArchiveClient(require: HostRequire) {
 								})();
 							});
 
-							deleteWrap.parentNode?.insertBefore(copyWrap, deleteWrap);
-							deleteWrap.parentNode?.insertBefore(explorerWrap, deleteWrap);
+							const anchorNode = menu.querySelector('[data-dsham-archive-workspace="true"]')?.parentElement ?? deleteWrap;
+							anchorNode.parentNode?.insertBefore(copyWrap, anchorNode);
+							anchorNode.parentNode?.insertBefore(explorerWrap, anchorNode);
 						}
-
-						deleteWrap.parentNode?.insertBefore(archiveWrap, deleteWrap);
-						injectedItems.set(archiveBtn, { workspaceId: currentWs.workspaceId });
 					}
 				};
 
@@ -5172,21 +5178,23 @@ export function startArchiveClient(require: HostRequire) {
 									},
 								});
 							}
-							result.push({
-								id: "archive-workspace",
-								label: t("menu.archiveWorkspace"),
-								icon: { key: "archive-manager.workspace-archive" },
-								disabled: count === 0,
-								separatorBefore: true,
-								run: () => {
-									if (count === 0) return;
-									publishArchiveWsTarget({
-										workspaceId,
-										title: displayTitle || workspaceId,
-										count,
-									});
-								},
-							});
+							if (!hasNativeWorkspaceArchive(ctx.workspaces)) {
+								result.push({
+									id: "archive-workspace",
+									label: t("menu.archiveWorkspace"),
+									icon: { key: "archive-manager.workspace-archive" },
+									disabled: count === 0,
+									separatorBefore: true,
+									run: () => {
+										if (count === 0) return;
+										publishArchiveWsTarget({
+											workspaceId,
+											title: displayTitle || workspaceId,
+											count,
+										});
+									},
+								});
+							}
 							return result;
 						},
 					});
@@ -5307,26 +5315,27 @@ export function startArchiveClient(require: HostRequire) {
 			let offSettingsSection: (() => void) | null = null;
 			let offSettingsSectionIcon: (() => void) | null = null;
 			let settingsSectionSupported = false;
+			let settingsSectionIconSupported = false;
 
 			const ArchiveNavIcon = ({ size = 16 }: { size?: number }) => (0, react_jsx_runtime.jsx)("svg", {
-			xmlns: "http://www.w3.org/2000/svg",
-			viewBox: "0 0 16 16",
-			width: size,
-			height: size,
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: 1.3,
-			strokeLinecap: "round",
-			strokeLinejoin: "round",
-			children: [
-				(0, react_jsx_runtime.jsx)("path", { d: "M13.5 2.5H2.5C1.94772 2.5 1.5 2.94772 1.5 3.5V4.5C1.5 5.05228 1.94772 5.5 2.5 5.5H13.5C14.0523 5.5 14.5 5.05228 14.5 4.5V3.5C14.5 2.94772 14.0523 2.5 13.5 2.5Z" }),
-				(0, react_jsx_runtime.jsx)("path", { d: "M2.5 5.5V13.5C2.5 13.7652 2.60536 14.0196 2.79289 14.2071C2.98043 14.3946 3.23478 14.5 3.5 14.5H12.5C12.7652 14.5 13.0196 14.3946 13.2071 14.2071C13.3946 14.0196 13.5 13.7652 13.5 13.5V5.5" }),
-				(0, react_jsx_runtime.jsx)("path", { d: "M6.5 9.5H9.5" })
-			]
-		});
+				xmlns: "http://www.w3.org/2000/svg",
+				viewBox: "0 0 16 16",
+				width: size,
+				height: size,
+				fill: "none",
+				stroke: "currentColor",
+				strokeWidth: 1.3,
+				strokeLinecap: "round",
+				strokeLinejoin: "round",
+				children: [
+					(0, react_jsx_runtime.jsx)("path", { d: "M13.5 2.5H2.5C1.94772 2.5 1.5 2.94772 1.5 3.5V4.5C1.5 5.05228 1.94772 5.5 2.5 5.5H13.5C14.0523 5.5 14.5 5.05228 14.5 4.5V3.5C14.5 2.94772 14.0523 2.5 13.5 2.5Z" }),
+					(0, react_jsx_runtime.jsx)("path", { d: "M2.5 5.5V13.5C2.5 13.7652 2.60536 14.0196 2.79289 14.2071C2.98043 14.3946 3.23478 14.5 3.5 14.5H12.5C12.7652 14.5 13.0196 14.3946 13.2071 14.2071C13.3946 14.0196 13.5 13.7652 13.5 13.5V5.5" }),
+					(0, react_jsx_runtime.jsx)("path", { d: "M6.5 9.5H9.5" })
+				]
+			});
 
-		const mountSettingsSection = () => {
-				if (!settingsSectionSupported || offSettingsSection) return;
+			const mountSettingsSectionIcon = () => {
+				if (!settingsSectionIconSupported || offSettingsSectionIcon) return;
 				if (sidebarController && !sidebarController.isSettingsSectionEnabled()) return;
 				try {
 					const iconRes = (ctx.slots.register as unknown as (spec: object, comp: unknown) => () => void)({
@@ -5338,6 +5347,11 @@ export function startArchiveClient(require: HostRequire) {
 				} catch {
 					offSettingsSectionIcon = null;
 				}
+			};
+
+			const mountSettingsSection = () => {
+				if (!settingsSectionSupported || offSettingsSection) return;
+				if (sidebarController && !sidebarController.isSettingsSectionEnabled()) return;
 				try {
 					const unreg = ctx.slots.register({
 						name: "settings.section",
@@ -5355,11 +5369,15 @@ export function startArchiveClient(require: HostRequire) {
 				}
 			};
 
-			const unmountSettingsSection = () => {
+			const unmountSettingsSectionIcon = () => {
 				if (offSettingsSectionIcon) {
 					try { offSettingsSectionIcon(); } catch {}
 					offSettingsSectionIcon = null;
 				}
+			};
+
+			const unmountSettingsSection = () => {
+				unmountSettingsSectionIcon();
 				if (offSettingsSection) {
 					try { offSettingsSection(); } catch {}
 					offSettingsSection = null;
@@ -5368,6 +5386,7 @@ export function startArchiveClient(require: HostRequire) {
 
 			const syncSettingsSection = () => {
 				if (sidebarController?.isSettingsSectionEnabled?.() ?? true) {
+					mountSettingsSectionIcon();
 					mountSettingsSection();
 				} else {
 					unmountSettingsSection();
@@ -5394,45 +5413,25 @@ export function startArchiveClient(require: HostRequire) {
 				unmountSettingsSection();
 			}, "archive-manager: sidebar entry");
 
+			ctx.slots.inject("settings.section.icon", () => {
+				settingsSectionIconSupported = true;
+				mountSettingsSectionIcon();
+				return () => {
+					settingsSectionIconSupported = false;
+					unmountSettingsSectionIcon();
+				};
+			});
+
 			ctx.slots.inject("settings.section", () => {
 				settingsSectionSupported = true;
-				try {
-					if (sidebarController && !sidebarController.isSettingsSectionEnabled()) {
-						return () => {
-							settingsSectionSupported = false;
-							unmountSettingsSection();
-						};
+				mountSettingsSection();
+				return () => {
+					settingsSectionSupported = false;
+					if (offSettingsSection) {
+						try { offSettingsSection(); } catch {}
+						offSettingsSection = null;
 					}
-					try {
-						const iconRes = (ctx.slots.register as unknown as (spec: object, comp: unknown) => () => void)({
-							name: "settings.section.icon",
-							id: "archive-manager",
-							locale: NS,
-						}, ArchiveNavIcon);
-						offSettingsSectionIcon = typeof iconRes === "function" ? iconRes : null;
-					} catch {
-						offSettingsSectionIcon = null;
-					}
-					const unreg = ctx.slots.register({
-						name: "settings.section",
-						id: "archive-manager",
-						order: 45,
-						label: () => ctx.locale.bind(NS)("archived.badge"),
-						icon: "archive",
-						locale: NS,
-						inject: buildArchivedSectionProps
-					}, ArchivedSessionsSection);
-					offSettingsSection = typeof unreg === "function" ? (unreg as () => void) : () => {};
-					return () => {
-						settingsSectionSupported = false;
-						unmountSettingsSection();
-					};
-				} catch (reason) {
-					console.warn("archive-manager: register settings.section failed:", reason);
-					return () => {
-						settingsSectionSupported = false;
-					};
-				}
+				};
 			});
 			return {
 				favoriteRowStore
@@ -5452,6 +5451,7 @@ export function startArchiveClient(require: HostRequire) {
             MoveSubmenu,
             forkWithFeedback,
             hasNativeContextMenuService,
+            hasNativeWorkspaceArchive,
 			favoritesOnlyVisibility,
 			favoriteGroupPredicate,
 			createFavoriteRowStore,

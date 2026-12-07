@@ -232,27 +232,43 @@ test("确认框按 Escape 只关闭最上层，不关掉设置页", async () => 
   assert.match(client, /if \(event\.key !== "Escape"\) return;/);
 });
 
+// 源码结构哨兵：守卫 settings.section 与 settings.section.icon 的独立注册与 fail-soft 边界（行为由 test/client.test.mjs 覆盖）。
 test("Issue #91: settings.section 使用专用 id archive-manager 并具备 try/catch fail-soft 运行时防护", async () => {
   const client = await readFile(clientPath, "utf8");
+  const mountStart = client.indexOf("const mountSettingsSection = () => {");
+  const unmountStart = client.indexOf("const unmountSettingsSectionIcon = () => {");
+  assert.ok(mountStart !== -1 && unmountStart > mountStart, "必须存在独立的 mountSettingsSection 函数");
+  const mountBlock = client.slice(mountStart, unmountStart);
 
-  assert.match(client, /name:\s*"settings\.section",[\s\S]*?id:\s*"archive-manager"/);
-  assert.match(client, /ctx\.slots\.inject\("settings\.section",\s*\(\)\s*=>\s*\{[\s\S]*?try\s*\{[\s\S]*?ctx\.slots\.register\([\s\S]*?catch\s*(?:\([^)]*\))?\s*\{/);
-  assert.doesNotMatch(client, /name:\s*"settings\.section",[\s\S]*?id:\s*"archived-sessions"/);
+  assert.match(mountBlock, /name:\s*"settings\.section",[^}]*?id:\s*"archive-manager"/);
+  assert.match(mountBlock, /try\s*\{[\s\S]*?ctx\.slots\.register\([\s\S]*?name:\s*"settings\.section"[\s\S]*?\}\s*catch\s*(?:\([^)]*\))?\s*\{/);
+  assert.match(client, /ctx\.slots\.inject\("settings\.section",\s*\(\)\s*=>\s*\{[^}]*?mountSettingsSection\(\)/);
+  assert.doesNotMatch(client, /name:\s*"settings\.section",[^}]*?id:\s*"archived-sessions"/);
 });
 
-test("兼容旧宿主：settings.section.icon 插槽未声明抛错时不阻断 settings.section 注册", async () => {
+test("兼容旧宿主：settings.section.icon 与 settings.section 各自独立 inject 且互不阻断", async () => {
   const client = await readFile(clientPath, "utf8");
+  const iconStart = client.indexOf("const mountSettingsSectionIcon = () => {");
+  const sectionStart = client.indexOf("const mountSettingsSection = () => {");
+  const unmountStart = client.indexOf("const unmountSettingsSectionIcon = () => {");
+  assert.ok(iconStart !== -1 && sectionStart > iconStart && unmountStart > sectionStart);
+  const iconBlock = client.slice(iconStart, sectionStart);
+  const sectionBlock = client.slice(sectionStart, unmountStart);
 
-  // 提取 mountSettingsSection 函数体
-  const mountMatch = client.match(/const mountSettingsSection = \(\) => \{([\s\S]*?)\n\t\t\t\};/);
-  assert.ok(mountMatch, "必须存在 mountSettingsSection 函数");
-  const body = mountMatch[1];
-
-  // settings.section.icon 必须在自己独立的 try/catch 块中，并在其后单独注册 settings.section
   assert.match(
-    body,
-    /try\s*\{[\s\S]*?name:\s*"settings\.section\.icon"[\s\S]*?\}\s*catch[\s\S]*?const unreg = ctx\.slots\.register\(\{[\s\S]*?name:\s*"settings\.section"/,
-    "mountSettingsSection 中 settings.section.icon 必须独立 try/catch，防止抛错跳过 settings.section",
+    client,
+    /ctx\.slots\.inject\("settings\.section\.icon",\s*\(\)\s*=>\s*\{[^}]*?mountSettingsSectionIcon\(\)/,
+    "settings.section.icon 必须通过独立的 ctx.slots.inject 订阅声明",
+  );
+  assert.match(
+    iconBlock,
+    /try\s*\{[\s\S]*?name:\s*"settings\.section\.icon"[\s\S]*?\}\s*catch/,
+    "mountSettingsSectionIcon 必须包含独立 try/catch 防护",
+  );
+  assert.match(
+    sectionBlock,
+    /try\s*\{[\s\S]*?name:\s*"settings\.section"[\s\S]*?\}\s*catch/,
+    "mountSettingsSection 必须独立注册 settings.section 并具备 try/catch 防护",
   );
 });
 

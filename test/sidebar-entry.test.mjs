@@ -7,6 +7,7 @@ import test from 'node:test'
 import React from 'react'
 import { getEntryLocation, getSidebarEntry, setEntryLocation, setSidebarEntry } from '../src/plugin-settings.ts'
 import { apply as applyPlugin } from '../src/index.ts'
+import { listenOnFetchablePort } from './helpers/safe-listen.mjs'
 
 test('入口位置配置（三合一）：设置方法、持久化与 HTTP API', async () => {
   const temporary = await mkdtemp(join(tmpdir(), 'dsh-archive-sidebar-test-'))
@@ -91,13 +92,7 @@ test('入口位置配置（三合一）：设置方法、持久化与 HTTP API',
       res.writeHead(404)
       res.end()
     })
-    const port = await new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', () => {
-        const addr = server.address()
-        resolve(addr && typeof addr === 'object' ? addr.port : 0)
-      })
-    })
+    const port = await listenOnFetchablePort(server)
     const baseUrl = `http://127.0.0.1:${port}/api/michengai/dsh-archive-manager/sidebar-entry`
     const headers = { 'content-type': 'application/json', 'x-michengai-archive-settings': '1' }
 

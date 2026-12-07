@@ -11,6 +11,7 @@ import {
   setSidebarFavoriteStarMode,
 } from '../src/plugin-settings.ts'
 import { apply as applyPlugin } from '../src/index.ts'
+import { listenOnFetchablePort } from './helpers/safe-listen.mjs'
 
 test('Issue 111: 侧栏收藏星标三档模式（all / favorites / none）配置与持久化', async () => {
   const temporary = await mkdtemp(join(tmpdir(), 'dsh-archive-star-mode-test-'))
@@ -94,13 +95,7 @@ test('Issue 111: HTTP API 支持 mode（all / favorites / none）与布尔值兼
     res.writeHead(404)
     res.end()
   })
-  const port = await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address()
-      resolve(addr && typeof addr === 'object' ? addr.port : 0)
-    })
-  })
+  const port = await listenOnFetchablePort(server)
   const baseUrl = `http://127.0.0.1:${port}/api/michengai/dsh-archive-manager/sidebar-favorite-star`
   const headers = { 'content-type': 'application/json', 'x-michengai-archive-settings': '1' }
 
