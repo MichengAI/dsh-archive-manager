@@ -5,7 +5,7 @@ import type { ArchiveState } from "./contracts.js";
 import type { NavigationSource, SessionNavigationSource } from "./archive-experience.js";
 
 /** 跨版本远程结果保持宿主原有的成功/失败判别字段。 */
-export type RemoteResult<T> = { ok: true; value: T } | { ok: false; error: { message: string } };
+export type RemoteResult<T> = { ok: true; value: T } | { ok: false; error: { code?: string; message: string } };
 export type DiscoveryMethod = "searchArchivedContent" | "searchSessionContent" | "previewArchivedSession" | "diagnoseOrphanSubagents" | "cleanOrphanSubagents";
 export type RegistryCalls = { [K in DiscoveryMethod | "favoriteSessions" | "setSessionFavorite" | "diagnoseSessionCaches" | "rebuildSessionCaches"]: NonNullable<ArchiveProps[K]> };
 export type Registry = { [K in keyof RegistryCalls]: (...args: Parameters<RegistryCalls[K]>) => Promise<RemoteResult<Awaited<ReturnType<RegistryCalls[K]>>>> } & {

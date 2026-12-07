@@ -3813,7 +3813,7 @@ export function startArchiveClient(require: HostRequire) {
 				const isAborted = () => signal?.aborted === true;
 				const result = await original.call(sessions, query, signal);
 				if (isAborted()) return result;
-				if (!result.ok && (result.error as { code?: unknown } | undefined)?.code === "gateway/cancelled") return result;
+				if (!result.ok && result.error?.code === "gateway/cancelled") return result;
 				const rawLimit = sessions.searchResultLimit;
 				const limit = typeof rawLimit === "number" && Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 0;
 				// 宿主未开启官方全文索引（openAt: "never"）时 session/search 会返回 ok: false；
