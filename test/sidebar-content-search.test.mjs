@@ -139,8 +139,7 @@ test("每批不超过 20 个会话", async () => {
 	sessions.list.getSnapshot = () => ({ ids, byId: Object.fromEntries(ids.map((id) => [id, { sessionId: id }])) });
 	const dispose = t.extendSidebarContentSearch(ctx);
 	await sessions.search("q");
-	assert.ok(calls.batches.length > 0, "应发生分批检索");
-	assert.ok(calls.batches.every((batch) => batch.length <= 20), "批次不得超过 20");
+	assert.deepEqual(calls.batches.map((batch) => batch.length), [20, 20, 5], "应按每批 20 完整扫描全部 45 个候选");
 	dispose();
 });
 
@@ -301,9 +300,11 @@ test("signal 在批次等待中触发 abort 时立刻退出且不回传半截补
 	dispose();
 });
 
-test("单批等待超出预算时立即截断，不无限阻塞搜索框", async () => {
-	const { ctx, sessions } = makeContext({
-		onBatch: async () => new Promise((resolve) => setTimeout(() => resolve({ ok: true, value: { items: [{ sessionId: "extra-1", snippet: "late" }], failures: [] } }), 400))
+test("单批等待超出预算时立即截断，且迟到批次不污染结果", async () => {
+	const ids = Array.from({ length: 25 }, (_, i) => "t-" + i);
+	const { ctx, sessions, calls } = makeContext({
+		sessionSnapshot: { ids, byId: Object.fromEntries(ids.map((id) => [id, { sessionId: id }])) },
+		onBatch: async () => new Promise((resolve) => setTimeout(() => resolve({ ok: true, value: { items: [{ sessionId: "t-0", snippet: "late" }], failures: [] } }), 400))
 	});
 	const dispose = t.extendSidebarContentSearch(ctx, { budgetMs: 30 });
 	const start = Date.now();
@@ -311,6 +312,10 @@ test("单批等待超出预算时立即截断，不无限阻塞搜索框", async
 	const elapsed = Date.now() - start;
 	assert.ok(elapsed < 250, `应在预算附近迅速返回，实际耗时 ${elapsed}ms`);
 	assert.deepEqual(result.value.items.map((item) => item.sessionId), ["native-1"]);
+	assert.equal(calls.batches.length, 1);
+	await new Promise((resolve) => setTimeout(resolve, 450));
+	assert.equal(calls.batches.length, 1, "超时截断后不得继续发送后续批次");
+	assert.deepEqual(result.value.items.map((item) => item.sessionId), ["native-1"], "迟到批次落地后不得污染已返回结果");
 	dispose();
 });
 
@@ -443,4 +448,49 @@ test("官方检索未启用或失败（ok: false）时仍可用正文补充，�
 	const errRes = await emptyCtx.sessions.search("不存在的词");
 	assert.deepEqual(errRes, disabledError, "无补充命中时应原样保留官方失败响应");
 	dispose2();
+});
+
+test("官方 hasMore 为 true 且结果不足一页时，补充后仍保留 hasMore: true", async () => {
+	const { ctx, sessions } = makeContext({
+		limit: 5,
+		official: [{ sessionId: "native-1", snippet: "n1" }],
+		hasMore: true,
+		hits: [{ sessionId: "extra-1", snippet: "e1" }]
+	});
+	const dispose = t.extendSidebarContentSearch(ctx);
+	const result = await sessions.search("侧边栏");
+	assert.deepEqual(result.value.items.map((item) => item.sessionId), ["native-1", "extra-1"]);
+	assert.equal(result.value.hasMore, true, "官方已标记 hasMore 时应保持透传");
+	dispose();
+});
+
+test("官方返回 gateway/cancelled 时直接透传取消错误，不走正文补充", async () => {
+	const cancelledError = { ok: false, error: { code: "gateway/cancelled", message: "session search was aborted" } };
+	const { ctx, sessions, calls } = makeContext({
+		officialResult: cancelledError,
+		hits: [{ sessionId: "extra-1", snippet: "should not appear" }]
+	});
+	const dispose = t.extendSidebarContentSearch(ctx);
+	const result = await sessions.search("侧边栏");
+	assert.deepEqual(result, cancelledError);
+	assert.equal(calls.batches.length, 0, "服务端已返回取消时不得继续发正文补充请求");
+	dispose();
+});
+
+test("候选超过上限时按最近活跃截断，默认仅扫描最近 200 个会话", async () => {
+	const ids = Array.from({ length: 230 }, (_, i) => "c-" + i);
+	const byId = Object.fromEntries(ids.map((id, i) => [id, { sessionId: id, updatedAt: i + 1 }]));
+	const { ctx, sessions, calls } = makeContext({
+		official: [],
+		sessionSnapshot: { ids, byId },
+		hits: []
+	});
+	const dispose = t.extendSidebarContentSearch(ctx);
+	await sessions.search("侧边栏");
+	const scanned = calls.batches.flat();
+	assert.equal(scanned.length, 200, "默认最多仅扫描最近活跃的 200 个候选会话");
+	assert.equal(scanned[0], "c-229");
+	assert.equal(scanned[scanned.length - 1], "c-30");
+	assert.ok(!scanned.includes("c-29"), "超出最近 200 个的更早会话应被排除在单次窗口之外");
+	dispose();
 });

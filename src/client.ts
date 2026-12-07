@@ -3742,6 +3742,8 @@ export function startArchiveClient(require: HostRequire) {
 		const CONTENT_SEARCH_BUDGET_MS = 1500;
 		/** 与 searchInputSchema 对齐的正文检索关键词上限，超长直接跳过避免服务端无意义校验抛错。 */
 		const CONTENT_SEARCH_MAX_QUERY_CHARS = 200;
+		/** 单次侧栏搜索最多补充扫描的最近活跃会话数，保持大历史下扫描范围可预期且避免过度读取磁盘。 */
+		const CONTENT_SEARCH_MAX_CANDIDATES = 200;
 		/** 为单批次请求叠加剩余预算超时与 AbortSignal 竞态，防止慢批次或已取消请求拖慢搜索框。 */
 		function awaitSearchBatchWithBudget<T>(
 			promise: Promise<T>,
@@ -3793,10 +3795,10 @@ export function startArchiveClient(require: HostRequire) {
 		* 「自带的侧边栏」。本插件的 searchSessionContent 是逐会话字面匹配，正好互补。
 		* 只在官方结果不足时补，按近期活跃优先扫描未归档普通会话（白名单 !row.origin）。
 		* @param ctx - 客户端根上下文。
-		* @param options - 可选预算覆盖，供测试控制超时边界。
+		* @param options - 可选预算与候选上限覆盖，供测试控制边界。
 		* @returns 还原原始 search 的清理函数。
 		*/
-		function extendSidebarContentSearch(ctx: ClientContext, options?: { budgetMs?: number }): () => void {
+		function extendSidebarContentSearch(ctx: ClientContext, options?: { budgetMs?: number; maxCandidates?: number }): () => void {
 			const sessions = ctx.sessions;
 			const original = sessions.search;
 			if (typeof original !== "function") return () => {};
@@ -3804,17 +3806,21 @@ export function startArchiveClient(require: HostRequire) {
 			const budgetMs = typeof options?.budgetMs === "number" && Number.isFinite(options.budgetMs) && options.budgetMs >= 0
 				? options.budgetMs
 				: CONTENT_SEARCH_BUDGET_MS;
+			const maxCandidates = typeof options?.maxCandidates === "number" && Number.isFinite(options.maxCandidates) && options.maxCandidates >= 0
+				? Math.floor(options.maxCandidates)
+				: CONTENT_SEARCH_MAX_CANDIDATES;
 			const wrapped: typeof original = async (query: string, signal?: AbortSignal) => {
 				const isAborted = () => signal?.aborted === true;
 				const result = await original.call(sessions, query, signal);
 				if (isAborted()) return result;
+				if (!result.ok && (result.error as { code?: unknown } | undefined)?.code === "gateway/cancelled") return result;
 				const rawLimit = sessions.searchResultLimit;
 				const limit = typeof rawLimit === "number" && Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 0;
 				// 宿主未开启官方全文索引（openAt: "never"）时 session/search 会返回 ok: false；
 				// 此时仍以空基准页进入正文补充检索，仅在无任何补充命中时保留原失败响应。
 				const page = result.ok ? result.value : { items: [], hasMore: false };
 				const needle = typeof query === "string" ? query.trim() : "";
-				if (limit <= 0 || needle === "" || needle.length > CONTENT_SEARCH_MAX_QUERY_CHARS || page.items.length >= limit) return result;
+				if (limit <= 0 || maxCandidates === 0 || needle === "" || needle.length > CONTENT_SEARCH_MAX_QUERY_CHARS || page.items.length >= limit) return result;
 				const registry = ctx.get("remote.workspaceRegistry");
 				if (registry === void 0) return result;
 				try {
@@ -3831,16 +3837,17 @@ export function startArchiveClient(require: HostRequire) {
 					});
 					if (candidates.length === 0) return result;
 					candidates.sort((a, b) => (byId[b]?.updatedAt ?? 0) - (byId[a]?.updatedAt ?? 0));
+					const windowCandidates = candidates.length > maxCandidates ? candidates.slice(0, maxCandidates) : candidates;
 					const added: { sessionId: string; snippet: string }[] = [];
 					const deadline = Date.now() + budgetMs;
-					for (let offset = 0; offset < candidates.length; offset += CONTENT_SEARCH_BATCH) {
+					for (let offset = 0; offset < windowCandidates.length; offset += CONTENT_SEARCH_BATCH) {
 						if (isAborted() || page.items.length + added.length > limit) break;
 						const remaining = deadline - Date.now();
 						if (remaining <= 0) break;
 						let outcome: Awaited<ReturnType<typeof awaitSearchBatchWithBudget<Awaited<ReturnType<typeof registry.searchSessionContent>>>>>;
 						try {
 							outcome = await awaitSearchBatchWithBudget(
-								registry.searchSessionContent({ sessionIds: candidates.slice(offset, offset + CONTENT_SEARCH_BATCH), query: needle }),
+								registry.searchSessionContent({ sessionIds: windowCandidates.slice(offset, offset + CONTENT_SEARCH_BATCH), query: needle }),
 								remaining,
 								signal
 							);

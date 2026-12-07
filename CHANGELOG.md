@@ -4,7 +4,7 @@
 
 ### Features
 
-- **Content fallback for the host sidebar search**: Supplements incomplete or disabled official sidebar search results with literal substring matches across unarchived standard sessions (newest first, excluding blank, subagent, and side sessions) so CJK substrings and English infixes can still be found; preserves the narrow-search hint when truncated, respects search cancellation and a short time budget, and falls back silently on error (#133).
+- **Content fallback for the host sidebar search**: When official sidebar search results do not fill a page or full-text indexing is disabled, supplements results with literal substring matches across up to the 200 most recently active unarchived standard sessions (excluding blank, subagent, and side sessions) so CJK substrings and English infixes can still be found; preserves the narrow-search prompt when results exceed a page, discards superseded typing results, and falls back to official results on error (#133).
 ## [1.5.4] - 2026-12-07
 
 ### Host Compatibility & UX Improvements
