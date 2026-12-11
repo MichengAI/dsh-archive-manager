@@ -17,9 +17,11 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** 归档入口对网关暴露的全部方法；内部删除与索引清理方法不得成为 RPC。 */
 const ARCHIVE_ENDPOINTS = [
 	"archivedSessionMetadata",
+	"cleanDeletedWorkspaces",
 	"cleanOrphanSubagents",
 	"deleteArchivedSessions",
 	"deleteSession",
+	"diagnoseDeletedWorkspaces",
 	"diagnoseOrphanSubagents",
 	"diagnoseSessionCaches",
 	"favoriteSessions",
@@ -157,6 +159,7 @@ test("归档能力经真实网关从官方 workspace 实例派发", async () => 
 	assert.equal(Reflect.get(binding, "serviceKey"), "workspaceRegistry");
 	assert.equal(Reflect.get(binding, "namespace"), "workspaceRegistry");
 	assert.equal(captured.matches("workspaceRegistry/archivedSessionMetadata"), true);
+	assert.equal(captured.matches("workspaceRegistry/diagnoseDeletedWorkspaces"), true);
 	assert.equal(captured.matches("workspaceRegistry/diagnoseOrphanSubagents"), true);
 	// 暴露面必须与子类入口一致：只有归档方法，内部方法不得成为远程端点。
 	assert.deepEqual(remoteMethods(registry).map((marker) => marker.method).sort(), ARCHIVE_ENDPOINTS);
@@ -165,10 +168,13 @@ test("归档能力经真实网关从官方 workspace 实例派发", async () => 
 	}
 	assert.deepEqual(await call("workspaceRegistry/archivedSessionMetadata", {}), { ok: true, value: { items: [] } });
 	assert.deepEqual(await call("workspaceRegistry/favoriteSessions", {}), { ok: true, value: { favoriteSessionIds: [] } });
+	assert.equal((await call("workspaceRegistry/diagnoseDeletedWorkspaces", {})).ok, true);
 	assert.equal((await call("workspaceRegistry/diagnoseOrphanSubagents", {})).ok, true);
 	assert.deepEqual(await call("workspaceRegistry/diagnoseSessionCaches", {}), { ok: true, value: { count: 0, items: [] } });
 	assert.equal((await call("workspaceRegistry/rebuildSessionCaches", { input: { items: "invalid" } })).ok, false);
 	assert.deepEqual(await call("workspaceRegistry/rebuildSessionCaches", { input: { items: [{ sessionId: "missing", identity: "stale" }] } }), { ok: true, value: { rebuiltSessionIds: [], skippedSessionIds: ["missing"], failures: [] } });
+	assert.deepEqual(await call("workspaceRegistry/cleanDeletedWorkspaces", {}), { ok: true, value: { cleanedCwds: [], cleanedSessionIds: [], skippedCwds: [], failures: [] } });
+	assert.equal((await call("workspaceRegistry/cleanDeletedWorkspaces", { target: { cwds: 123 } })).ok, false, "非法参数必须被网关干净拒绝");
 	assert.deepEqual(await call("workspaceRegistry/cleanOrphanSubagents", {}), { ok: true, value: { cleanedSessionIds: [], skippedSessionIds: [], failures: [] } });
 	assert.equal((await call("workspaceRegistry/cleanOrphanSubagents", { target: { sessionIds: 123 } })).ok, false, "非法参数必须被网关干净拒绝");
 	assert.equal(cache.table, officialTable);

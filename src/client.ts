@@ -9,6 +9,8 @@ import type { ReactNode, RefObject, AriaAttributes, HTMLAttributes } from "react
 import { createDiscoveryTools, discoveryCss, discoveryZh, discoveryEn, discoveryRu, discoveryJa, discoveryEs, discoveryFr, discoveryDe, discoveryPt } from "./archive-discovery-ui.js";
 import { copySessionText, discoveryInvocations, matchesUpdatedRange, validUpdatedRange } from "./archive-discovery.js";
 import { cacheRebuildInvocations } from "./cache-rebuild-contract.js";
+import { deletedWorkspaceInvocations } from "./deleted-workspace-contract.js";
+import type { DeletedWorkspaceDiagnosis, DeletedWorkspaceResidual } from "./deleted-workspace-contract.js";
 import { createCacheRebuildController } from "./cache-rebuild-client.js";
 import type { CacheRepairState } from "./cache-rebuild-client.js";
 import { allowArchivedNavigation, openArchivedConversation, formatArchiveNavigationError, ArchiveNavigationError, currentSessionId, captureDeleteViewState, clearDeletedSessionView } from "./archive-experience.js";
@@ -237,6 +239,7 @@ export function startArchiveClient(require: HostRequire) {
 				...favoriteInvocations(),
 				...discoveryInvocations(),
 				...cacheRebuildInvocations(),
+				...deletedWorkspaceInvocations(),
 				{
 					id: "@michengai/dsh-archive-manager#workspaceRegistry/unarchiveSession",
 					service: "workspaceRegistry",
@@ -1013,7 +1016,7 @@ export function startArchiveClient(require: HostRequire) {
 		/**
 		* 归档管理设置页：集中处理筛选、多选、恢复、删除和原生会话导航。
 		*/
-		function ArchivedSessionsSection({ archiveSessions, archiveSession, sessionStore, workspaceStore, unarchiveSession, deleteSession, unarchiveSessions, deleteArchivedSessions, archivedSessionMetadata, openConversation, focusSessionWorkspace, viewState, close, t, diagnoseOrphanSubagents, cleanOrphanSubagents, diagnoseSessionCaches, rebuildSessionCaches, refreshCacheLists, searchSessionContent, searchArchivedContent, previewArchivedSession, favoriteSessions, setSessionFavorite, favoriteSync, organizeBatch, useSessionPendingInteraction, useSessionStatus }: ArchiveProps) {
+		function ArchivedSessionsSection({ archiveSessions, archiveSession, sessionStore, workspaceStore, unarchiveSession, deleteSession, unarchiveSessions, deleteArchivedSessions, archivedSessionMetadata, openConversation, focusSessionWorkspace, viewState, close, t, diagnoseOrphanSubagents, cleanOrphanSubagents, diagnoseDeletedWorkspaces, cleanDeletedWorkspaces, diagnoseSessionCaches, rebuildSessionCaches, refreshCacheLists, searchSessionContent, searchArchivedContent, previewArchivedSession, favoriteSessions, setSessionFavorite, favoriteSync, organizeBatch, useSessionPendingInteraction, useSessionStatus }: ArchiveProps) {
 			const sessions = (0, react.useSyncExternalStore)(sessionStore.subscribe, sessionStore.getSnapshot);
 			const workspaceState = (0, react.useSyncExternalStore)(workspaceStore.subscribe, workspaceStore.getSnapshot);
 			const [archiveTab, setArchiveTab] = (0, react.useState)("archived");
@@ -1179,6 +1182,98 @@ export function startArchiveClient(require: HostRequire) {
 					setError(errorMessage(error));
 				} finally {
 					setOrphanCleaning(false);
+				}
+			};
+			const [deletedWorkspaces, setDeletedWorkspaces] = (0, react.useState)<DeletedWorkspaceDiagnosis | null>(null);
+			const [deletedWorkspaceCleaning, setDeletedWorkspaceCleaning] = (0, react.useState)(false);
+			const [deletedWorkspaceTarget, setDeletedWorkspaceTarget] = (0, react.useState)<{ kind: "single"; item: DeletedWorkspaceResidual } | { kind: "missing"; items: DeletedWorkspaceResidual[] } | null>(null);
+			const diagnosedDeletedWorkspaceDeps = (0, react.useRef)<{ fn: ArchiveProps["diagnoseDeletedWorkspaces"]; workspaces: readonly ClientWorkspace[]; ids: readonly string[] } | null>(null);
+			const loadDeletedWorkspaces = (isCancelled?: () => boolean, onLoaded?: () => void) => {
+				if (typeof diagnoseDeletedWorkspaces === "function") {
+					diagnoseDeletedWorkspaces().then((info) => {
+						if (!isCancelled?.() && navigationActive.current) {
+							onLoaded?.();
+							setDeletedWorkspaces(info);
+						}
+					}).catch((err) => {
+						if (!isCancelled?.()) console.warn("archive-manager: diagnose deleted workspaces failed", err);
+					});
+				}
+			};
+			(0, react.useEffect)(() => {
+				if (busy || typeof diagnoseDeletedWorkspaces !== "function") return;
+				const prev = diagnosedDeletedWorkspaceDeps.current;
+				if (prev && prev.fn === diagnoseDeletedWorkspaces && prev.workspaces === workspaceState.items && prev.ids === workspaceState.archivedSessionIds) return;
+				let cancelled = false;
+				loadDeletedWorkspaces(() => cancelled, () => {
+					diagnosedDeletedWorkspaceDeps.current = { fn: diagnoseDeletedWorkspaces, workspaces: workspaceState.items, ids: workspaceState.archivedSessionIds };
+				});
+				return () => { cancelled = true; };
+			}, [diagnoseDeletedWorkspaces, workspaceState.items, workspaceState.archivedSessionIds, busy]);
+			const closeDeletedWorkspaceModal = () => {
+				if (!busy && !deletedWorkspaceCleaning) setDeletedWorkspaceTarget(null);
+			};
+			(0, react.useEffect)(() => {
+				if (deletedWorkspaceTarget === null) return;
+				const onKeyDown = (event: KeyboardEvent) => {
+					if (event.key !== "Escape") return;
+					event.preventDefault();
+					event.stopPropagation();
+					if ("stopImmediatePropagation" in event && typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
+					if (!busy && !deletedWorkspaceCleaning) setDeletedWorkspaceTarget(null);
+				};
+				window.addEventListener("keydown", onKeyDown, true);
+				return () => window.removeEventListener("keydown", onKeyDown, true);
+			}, [deletedWorkspaceTarget, busy, deletedWorkspaceCleaning]);
+			const requestCleanDeletedWorkspace = (target: { kind: "single"; item: DeletedWorkspaceResidual } | { kind: "missing"; items: DeletedWorkspaceResidual[] }) => {
+				setError(null);
+				setNotice(null);
+				setDeletedWorkspaceTarget(target);
+			};
+			const confirmCleanDeletedWorkspace = async () => {
+				if (busy || batchLock.current || deletedWorkspaceCleaning || deletedWorkspaceTarget === null || typeof cleanDeletedWorkspaces !== "function") return;
+				const cwds = deletedWorkspaceTarget.kind === "single"
+					? [deletedWorkspaceTarget.item.cwd]
+					: deletedWorkspaceTarget.items.map((item) => item.cwd);
+				if (cwds.length === 0) {
+					setDeletedWorkspaceTarget(null);
+					return;
+				}
+				batchLock.current = true;
+				setBusy(true);
+				setDeletedWorkspaceCleaning(true);
+				setError(null);
+				setNotice(null);
+				try {
+					const res = await cleanDeletedWorkspaces({ cwds });
+					if (!navigationActive.current) return;
+					if (res.cleanedSessionIds.length > 0) {
+						const cleaned = new Set(res.cleanedSessionIds);
+						setLastArchive((previous) => previous.filter((id) => !cleaned.has(id)));
+						setSelectedSessionIds((current) => current.filter((id) => !cleaned.has(id)));
+						setFavoriteIds((previous) => previous.filter((id) => !cleaned.has(id)));
+					}
+					if (res.cleanedSessionIds.length > 0 || res.skippedCwds.length > 0 || res.failures.length > 0) {
+						loadDeletedWorkspaces();
+						loadOrphans();
+						void cacheController.current?.load();
+					}
+					if (res.failures.length > 0) {
+						setError(res.failures.map((failure) => `${failure.cwd}: ${failure.message}`).join("; "));
+					} else if (res.cleanedSessionIds.length > 0) {
+						setNotice(t("organizer.deletedWorkspaceCleanSuccess", { sessions: res.cleanedSessionIds.length, workspaces: res.cleanedCwds.length }));
+					} else {
+						setNotice(t("organizer.deletedWorkspaceCleanSkipped"));
+					}
+					setDeletedWorkspaceTarget(null);
+				} catch (reason) {
+					if (navigationActive.current) setError(errorMessage(reason));
+				} finally {
+					batchLock.current = false;
+					if (navigationActive.current) {
+						setDeletedWorkspaceCleaning(false);
+						setBusy(false);
+					}
 				}
 			};
 			const navigationActive = (0, react.useRef)(true);
@@ -1574,7 +1669,11 @@ export function startArchiveClient(require: HostRequire) {
 					onDismissCaches: () => cacheController.current?.dismiss(),
 					orphanSizeBytes: orphanInfo?.totalSizeBytes ?? 0,
 					orphanCleaning,
-					onCleanOrphans: cleanOrphans
+					onCleanOrphans: cleanOrphans,
+					deletedWorkspaces,
+					deletedWorkspaceCleaning,
+					onCleanDeletedWorkspace: (item: DeletedWorkspaceResidual) => requestCleanDeletedWorkspace({ kind: "single", item }),
+					onCleanMissingDeletedWorkspaces: (items: DeletedWorkspaceResidual[]) => requestCleanDeletedWorkspace({ kind: "missing", items })
 				}), groups.length > 0 && (0, react_jsx_runtime.jsx)(ArchiveSelectionToolbar, {
 					selectedCount: selectedSessionIds.length,
 					hiddenCount: selectedSessionIds.length - selectedVisibleCount,
@@ -1627,7 +1726,7 @@ export function startArchiveClient(require: HostRequire) {
                     title: preview.target ? displayTitle(preview.target.session, t) : t("discovery.preview"),
                     footer: modalFooterButton({ variant: "primary", disabled: busy, onClick: () => { if (preview.target) { const session = preview.target.session; preview.close(); return viewConversation(session); } }, children: t("discovery.openFull") }),
                     children: react.createElement(PreviewContent, { preview, t, MarkdownText: _deepseek_ai_dsh_client_ui_primitives.MarkdownText })
-                }), archiveTarget === null && error !== null && (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsError", role: "alert", children: error }), notice !== null && (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsStatus", role: "status", children: notice }), (0, react_jsx_runtime.jsx)(SettingsModal, {
+                }), archiveTarget === null && deletedWorkspaceTarget === null && error !== null && (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsError", role: "alert", children: error }), notice !== null && (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsStatus", role: "status", children: notice }), (0, react_jsx_runtime.jsx)(SettingsModal, {
 					t,
 					open: archiveTarget !== null,
 					onClose: closeArchive,
@@ -1674,6 +1773,33 @@ export function startArchiveClient(require: HostRequire) {
 					children: (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
 						busy && (0, react_jsx_runtime.jsxs)("div", { role: "status", children: [deleteTarget?.kind === "batch" ? t("archives.deleteBatchPending") : t("deleteSession.pending"), batchProgress ? (0, react_jsx_runtime.jsx)("progress", { value: batchProgress.done, max: Math.max(1, batchProgress.total), "aria-label": t("organizer.progress") }) : deleteTarget?.kind === "batch" && (0, react_jsx_runtime.jsx)("progress", { "aria-label": t("organizer.progress") }), batchProgress && t("organizer.progressCount", { done: batchProgress.done, total: batchProgress.total })] }),
 						error !== null && (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsError", role: "alert", children: error })
+					] })
+				}), (0, react_jsx_runtime.jsx)(SettingsModal, {
+					t,
+					open: deletedWorkspaceTarget !== null,
+					onClose: closeDeletedWorkspaceModal,
+					title: deletedWorkspaceTarget === null ? "" : deletedWorkspaceTarget.kind === "single" ? t("organizer.deletedWorkspaceConfirmTitle", { name: deletedWorkspaceTarget.item.title }) : t("organizer.deletedWorkspaceConfirmMissingTitle"),
+					...deletedWorkspaceTarget === null ? {} : {
+						description: deletedWorkspaceTarget.kind === "single"
+							? t("organizer.deletedWorkspaceConfirmDesc", {
+								n: deletedWorkspaceTarget.item.totalCount,
+								cwd: deletedWorkspaceTarget.item.cwd,
+								unarchived: deletedWorkspaceTarget.item.unarchivedCount,
+								archived: deletedWorkspaceTarget.item.archivedCount,
+								hidden: deletedWorkspaceTarget.item.hiddenCount,
+							})
+							: t("organizer.deletedWorkspaceConfirmMissingDesc", {
+								n: deletedWorkspaceTarget.items.length,
+								sessions: deletedWorkspaceTarget.items.reduce((sum, item) => sum + item.totalCount, 0),
+							}),
+					},
+					footer: (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
+						modalFooterButton({ disabled: busy || deletedWorkspaceCleaning, onClick: closeDeletedWorkspaceModal, children: t("cancel") }),
+						modalFooterButton({ danger: true, disabled: busy || deletedWorkspaceCleaning, onClick: confirmCleanDeletedWorkspace, children: t(deletedWorkspaceCleaning ? "organizer.cleaning" : "organizer.deletedWorkspaceConfirmAction") }),
+					] }),
+					children: (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
+						deletedWorkspaceCleaning && (0, react_jsx_runtime.jsxs)("div", { role: "status", children: [t("organizer.cleaning"), (0, react_jsx_runtime.jsx)("progress", { "aria-label": t("organizer.progress") })] }),
+						error !== null && (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsError", role: "alert", children: error }),
 					] })
 				})] })]
 			});
@@ -4024,6 +4150,12 @@ export function startArchiveClient(require: HostRequire) {
                 });
                 return result;
             };
+            const diagnoseDeletedWorkspaces: RegistryCalls["diagnoseDeletedWorkspaces"] = () => registryCall("diagnoseDeletedWorkspaces");
+            const cleanDeletedWorkspaces: RegistryCalls["cleanDeletedWorkspaces"] = async (input = {}) => {
+                const res = await registryCall("cleanDeletedWorkspaces", input ?? {});
+                if (res.cleanedSessionIds.length > 0) void refreshSessionList();
+                return res;
+            };
             const searchArchivedContent: RegistryCalls["searchArchivedContent"] = input => registryCall("searchArchivedContent", input);
             const searchSessionContent: RegistryCalls["searchSessionContent"] = input => registryCall("searchSessionContent", input);
             const previewArchivedSession: RegistryCalls["previewArchivedSession"] = input => registryCall("previewArchivedSession", input);
@@ -5514,7 +5646,7 @@ export function startArchiveClient(require: HostRequire) {
 				unarchiveSessions,
 				deleteArchivedSessions,
 				archivedSessionMetadata, openConversation, focusSessionWorkspace, viewState: archiveViewState,
-				favoriteSessions, setSessionFavorite, favoriteSync: favoriteRowStore, organizeBatch, diagnoseOrphanSubagents, cleanOrphanSubagents, diagnoseSessionCaches, rebuildSessionCaches, refreshCacheLists, searchSessionContent, searchArchivedContent, previewArchivedSession,
+				favoriteSessions, setSessionFavorite, favoriteSync: favoriteRowStore, organizeBatch, diagnoseOrphanSubagents, cleanOrphanSubagents, diagnoseDeletedWorkspaces, cleanDeletedWorkspaces, diagnoseSessionCaches, rebuildSessionCaches, refreshCacheLists, searchSessionContent, searchArchivedContent, previewArchivedSession,
 				t: ctx.locale.bind(NS)
 			});
 

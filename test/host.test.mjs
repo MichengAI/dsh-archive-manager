@@ -13,6 +13,7 @@ import {
 	realpathSync,
 	existsSync,
 	renameSync,
+	rmSync,
 	symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2145,4 +2146,171 @@ test("deleteSession and unknown archived cleanup remove sessionId from pinnedSes
 	const legacyRegistry = await mountWorkspaceRegistry(legacy);
 	assert.deepEqual(await legacyRegistry.deleteSession(s2), { deleted: true });
 	assert.equal("pinnedSessionIds" in legacy.global, false, "旧状态缺少 pinnedSessionIds 时不得破坏兼容");
+});
+
+test("diagnoseDeletedWorkspaces 准确区分失效工作区、仍在本地工作区、已注册工作区与真未分组会话", async () => {
+	const cwdMissing = "D:\\deleted-missing-proj";
+	const cwdPresent = "D:\\deleted-present-proj";
+	const cwdActive = "D:\\registered-proj";
+	const sReg = SID(101);
+	const sRegOrphan = SID(102);
+	const sMissUnarchived = SID(103);
+	const sMissArchived = SID(104);
+	const sMissBlank = SID(105);
+	const sMissSub = SID(106);
+	const sPresArchived = SID(107);
+	const sPresRunning = SID(108);
+	const sNoCwd = SID(109);
+	const sIm = "im:dingtalk:chat1";
+
+	const env = buildRoot({
+		headers: [
+			header(sReg, cwdActive),
+			header(sRegOrphan, cwdActive),
+			header(sMissUnarchived, cwdMissing),
+			header(sMissArchived, cwdMissing),
+			header(sMissBlank, cwdMissing),
+			header(sMissSub, cwdMissing, { parentSession: sMissUnarchived, origin: "subagent" }),
+			header(sPresArchived, cwdPresent),
+			header(sPresRunning, cwdPresent),
+			header(sNoCwd, undefined),
+		],
+		workspaces: { [A]: workspace(cwdActive, [sReg]) },
+		archived: [sMissArchived, sPresArchived],
+	});
+	// 让 cwdMissing 对应的临时目录在磁盘上被删除（模拟项目文件夹已被用户删掉）
+	const realMissingDir = env.persistence.headers.find((h) => h.id === sMissUnarchived).cwd;
+	const realPresentDir = env.persistence.headers.find((h) => h.id === sPresArchived).cwd;
+	rmSync(realMissingDir, { recursive: true, force: true });
+	// im: 会话含 Windows 非法路径冒号，直接追加到持久化列表避免 buildRoot 建目录失败
+	env.persistence.headers.push(header(sIm, realMissingDir));
+	env.projCache.cachedSnapshot = (h) => (h.id === sMissBlank ? { values: { sessionListMetadata: { blank: true } } } : undefined);
+
+	// 模拟 sPresRunning 存在运行中活动
+	env.ctx.on("workspace/session-activity", ({ sessionId }, next) => (sessionId === sPresRunning ? [{ kind: "turn" }] : next()));
+
+	const registry = await mountWorkspaceRegistry(env);
+	const diagnosis = await registry.diagnoseDeletedWorkspaces();
+
+	assert.equal(diagnosis.count, 2, "仅识别未注册的两个工作区路径，忽略已注册 cwdActive、无 cwd 和 im: 会话");
+	assert.equal(diagnosis.totalSessions, 6, "缺失目录 4 条 + 本地仍在 2 条");
+	assert.equal(diagnosis.items[0].cwd, realMissingDir, "失效目录应优先排在前面");
+	assert.deepEqual(
+		{
+			directoryExists: diagnosis.items[0].directoryExists,
+			unarchivedCount: diagnosis.items[0].unarchivedCount,
+			archivedCount: diagnosis.items[0].archivedCount,
+			hiddenCount: diagnosis.items[0].hiddenCount,
+			totalCount: diagnosis.items[0].totalCount,
+			hasActive: diagnosis.items[0].hasActive,
+		},
+		{
+			directoryExists: false,
+			unarchivedCount: 1,
+			archivedCount: 1,
+			hiddenCount: 2,
+			totalCount: 4,
+			hasActive: false,
+		},
+	);
+	assert.deepEqual(
+		{
+			cwd: diagnosis.items[1].cwd,
+			directoryExists: diagnosis.items[1].directoryExists,
+			unarchivedCount: diagnosis.items[1].unarchivedCount,
+			archivedCount: diagnosis.items[1].archivedCount,
+			hiddenCount: diagnosis.items[1].hiddenCount,
+			totalCount: diagnosis.items[1].totalCount,
+			hasActive: diagnosis.items[1].hasActive,
+		},
+		{
+			cwd: realPresentDir,
+			directoryExists: true,
+			unarchivedCount: 1,
+			archivedCount: 1,
+			hiddenCount: 0,
+			totalCount: 2,
+			hasActive: true,
+		},
+	);
+});
+
+test("cleanDeletedWorkspaces 默认只清失效目录并清理空桶与标记，显式清理绝不删除本地项目文件夹", async () => {
+	const cwdMissing = "D:\\clean-missing";
+	const cwdPresent = "D:\\clean-present";
+	const m1 = SID(201);
+	const m2 = SID(202);
+	const p1 = SID(203);
+
+	const env = buildRoot({
+		headers: [
+			header(m1, cwdMissing),
+			header(m2, cwdMissing, { isBlank: true }),
+			header(p1, cwdPresent),
+		],
+		archived: [m1, p1],
+	});
+	env.global.pinnedSessionIds.push(m1, p1);
+	const realMissingDir = env.persistence.headers.find((h) => h.id === m1).cwd;
+	const realPresentDir = env.persistence.headers.find((h) => h.id === p1).cwd;
+	rmSync(realMissingDir, { recursive: true, force: true });
+	writeFileSync(join(realPresentDir, "README.md"), "# keep me");
+
+	// 将 m1/m2 放到标准官方 JSONL --*-- 桶目录结构下，验证删除所有会话后空桶也会一并清理
+	const bucketName = `--${realMissingDir.replace(/[\\/:]+/g, "-").replace(/^-+/, "")}--`;
+	const dirM1 = installJsonlLayout(env, m1, { project: bucketName });
+	installJsonlLayout(env, m2, { project: bucketName });
+	const bucketDir = dirname(dirM1);
+
+	const registry = await mountWorkspaceRegistry(env);
+
+	// 1) 无参默认仅清理失效目录
+	const defaultRes = await registry.cleanDeletedWorkspaces();
+	assert.deepEqual(defaultRes.cleanedCwds, [realMissingDir]);
+	assert.deepEqual([...defaultRes.cleanedSessionIds].sort(), [m1, m2].sort());
+	assert.equal(defaultRes.failures.length, 0);
+	assert.equal(existsSync(bucketDir), false, "会话全删后空的 --*-- 桶目录应一并移除");
+	assert.equal(env.global.archivedSessionIds.includes(m1), false, "归档标记同步清理");
+	assert.equal(env.global.pinnedSessionIds.includes(m1), false, "置顶标记同步清理");
+	assert.equal(existsSync(env.located.get(p1)), true, "本地仍存在目录的残留会话在默认模式下保留");
+	env.persistence.headers = env.persistence.headers.filter((h) => h.id !== m1 && h.id !== m2);
+
+	// 2) 显式传入本地仍在的目录路径时仅清理 DSH 会话日志，绝不删除本地项目目录或源码文件
+	const explicitRes = await registry.cleanDeletedWorkspaces({ cwds: [realPresentDir] });
+	assert.deepEqual(explicitRes.cleanedCwds, [realPresentDir]);
+	assert.deepEqual(explicitRes.cleanedSessionIds, [p1]);
+	assert.equal(existsSync(env.located.get(p1)), false, "DSH 会话日志已被物理移除");
+	assert.equal(existsSync(realPresentDir), true, "绝不能删除用户本地项目目录");
+	assert.equal(readFileSync(join(realPresentDir, "README.md"), "utf8"), "# keep me", "本地文件必须完好无损");
+	env.persistence.headers = env.persistence.headers.filter((h) => h.id !== p1);
+
+	const after = await registry.diagnoseDeletedWorkspaces();
+	assert.equal(after.count, 0);
+});
+
+test("cleanDeletedWorkspaces 阻止清理存在运行中会话的工作区，并在活动结束后允许清理", async () => {
+	const cwdBusy = "D:\\busy-deleted";
+	const sBusy = SID(301);
+	const sIdle = SID(302);
+	const env = buildRoot({
+		headers: [header(sBusy, cwdBusy), header(sIdle, cwdBusy)],
+	});
+	const realBusyDir = env.persistence.headers.find((h) => h.id === sBusy).cwd;
+	rmSync(realBusyDir, { recursive: true, force: true });
+
+	let isRunning = true;
+	env.ctx.on("workspace/session-activity", ({ sessionId }, next) => (isRunning && sessionId === sBusy ? [{ kind: "subagent" }] : next()));
+
+	const registry = await mountWorkspaceRegistry(env);
+	const blocked = await registry.cleanDeletedWorkspaces({ cwds: [realBusyDir] });
+	assert.deepEqual(blocked.cleanedCwds, []);
+	assert.deepEqual(blocked.cleanedSessionIds, []);
+	assert.equal(blocked.failures.length, 1, "存在活跃会话时整个工作区应被拦截并记入 failures");
+	assert.equal(existsSync(env.located.get(sIdle)), true, "同一工作区下的其它会话也不得被误删");
+
+	isRunning = false;
+	const retried = await registry.cleanDeletedWorkspaces({ cwds: [realBusyDir] });
+	assert.deepEqual(retried.cleanedCwds, [realBusyDir]);
+	assert.deepEqual([...retried.cleanedSessionIds].sort(), [sBusy, sIdle].sort());
+	assert.equal(retried.failures.length, 0);
 });

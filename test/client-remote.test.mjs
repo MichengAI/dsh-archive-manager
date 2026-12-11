@@ -95,6 +95,8 @@ root.provide("connection", {
 				: /workspaceRegistry\/search(?:Session|Archived)Content$/.test(endpoint) ? { items: [{ sessionId: "s1", seq: 0, snippet: "正文" }], failures: [] }
 				: endpoint === "workspaceRegistry/previewArchivedSession" ? { sessionId: "s1", messages: [], hasEarlier: false, hasLater: false }
 				: endpoint === "workspaceRegistry/cleanOrphanSubagents" ? { cleanedSessionIds: ["s1"], skippedSessionIds: [], failures: [] }
+				: endpoint === "workspaceRegistry/diagnoseDeletedWorkspaces" ? { count: 1, totalSessions: 2, totalSizeBytes: 512, items: [{ cwd: "/tmp/deleted", title: "deleted", directoryExists: false, unarchivedCount: 1, archivedCount: 1, hiddenCount: 0, totalCount: 2, hasActive: false, totalSizeBytes: 512 }] }
+				: endpoint === "workspaceRegistry/cleanDeletedWorkspaces" ? { cleanedCwds: ["/tmp/deleted"], cleanedSessionIds: ["s1"], skippedCwds: [], failures: [] }
 				: endpoint === "workspaceRegistry/favoriteSessions" || endpoint === "workspaceRegistry/setSessionFavorite" ? { favoriteSessionIds: ["s1"] }
 				: endpoint === "workspaceRegistry/deleteArchivedSessions" ? { requestedSessionIds: ["s1"], deletedSessionIds: ["s1"], skippedSessionIds: [], failures: [] }
 				: endpoint === "workspaceRegistry/archivedSessionMetadata" ? { items: [{ sessionId: "s1", createdAt: 1700000000000 }] }
@@ -145,6 +147,7 @@ test("$mount registers the namespace; ctx.get resolves it and dispatches through
 			["searchArchivedContent", { sessionIds: ["s1"], query: "正文" }, "items"],
 			["previewArchivedSession", { sessionId: "s1", query: "正文" }, "messages"],
 			["cleanOrphanSubagents", { sessionIds: ["s1"] }, "cleanedSessionIds", "target"],
+			["cleanDeletedWorkspaces", { cwds: ["/tmp/deleted"] }, "cleanedSessionIds", "target"],
 		]) {
 			const response = await registry[method](input);
 			assert.equal(response.ok, true);
@@ -155,6 +158,12 @@ test("$mount registers the namespace; ctx.get resolves it and dispatches through
 		const zeroArgClean = await registry.cleanOrphanSubagents({});
 		assert.equal(zeroArgClean.ok, true);
 		assert.ok(Object.hasOwn(zeroArgClean.value, "cleanedSessionIds"));
+		const diagnosedDeleted = await registry.diagnoseDeletedWorkspaces();
+		assert.equal(diagnosedDeleted.ok, true);
+		assert.equal(diagnosedDeleted.value.count, 1);
+		const zeroArgDeletedClean = await registry.cleanDeletedWorkspaces({});
+		assert.equal(zeroArgDeletedClean.ok, true);
+		assert.ok(Object.hasOwn(zeroArgDeletedClean.value, "cleanedCwds"));
 	} finally {
 		await fiber.dispose();
 	}

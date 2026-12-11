@@ -1079,3 +1079,100 @@ test("缓存重建结束使 busy 复位时，归档列表未变不再多跑缓�
   assert.equal(orphanCalls, 1, "缓存重建不改变归档名单，busy 复位后不应重复触发孤儿诊断");
   for (const cleanup of cleanups) cleanup?.();
 });
+
+test("ArchivedSessionsSection: 点击清理已删除工作区弹窗确认并刷新诊断与缓存", async () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  try {
+    const values = []; let cursor = 0; let effects = []; const cleanups = [];
+    const hooks = { ...statics.react,
+      useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+      useState: initial => { const i = cursor++; if (!(i in values)) values[i] = typeof initial === "function" ? initial() : initial; return [values[i], next => { values[i] = typeof next === "function" ? next(values[i]) : next; }]; },
+      useRef: initial => { const i = cursor++; return values[i] ??= { current: initial }; },
+      useMemo: fn => fn(),
+      useEffect: (fn, deps) => { const i = cursor++; const prev = values[i]; const changed = !prev || !deps || deps.some((d, j) => !Object.is(d, prev[j])); if (changed) { values[i] = deps; effects.push(() => { cleanups[i]?.(); cleanups[i] = fn(); }); } }
+    };
+    const client = factories.get("@michengai/dsh-archive-manager")(name => name === "react" ? hooks : statics[name]);
+    const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+    let deletedItems = [
+      { cwd: "D:\\gone-proj", title: "gone-proj", directoryExists: false, unarchivedCount: 1, archivedCount: 1, hiddenCount: 1, totalCount: 3, hasActive: false, totalSizeBytes: 2048 },
+      { cwd: "D:\\local-proj", title: "local-proj", directoryExists: true, unarchivedCount: 1, archivedCount: 0, hiddenCount: 0, totalCount: 1, hasActive: false, totalSizeBytes: 512 },
+    ];
+    const archivedIds = [];
+    let workspaceSnapshot = { items: [{ workspaceId: "w1", title: "w1", path: "D:\\active", sessionIds: [], createdAt: "2026-01-01" }], archivedSessionIds: archivedIds, phase: "ready" };
+    let diagnoseCalls = 0, orphanCalls = 0, cacheCalls = 0;
+    const cleanedCalls = [];
+    const props = {
+      sessionStore: source({ byId: {} }),
+      workspaceStore: { subscribe: () => () => {}, getSnapshot: () => workspaceSnapshot },
+      archivedSessionMetadata: async () => ({ items: [] }),
+      organizeBatch: async () => ({ succeeded: [], skipped: [], failures: [], remaining: [] }),
+      diagnoseSessionCaches: async () => { cacheCalls += 1; return { count: 0, items: [] }; },
+      rebuildSessionCaches: async () => ({ rebuiltSessionIds: [], skippedSessionIds: [], failures: [] }),
+      refreshCacheLists: async () => {},
+      diagnoseOrphanSubagents: async () => { orphanCalls += 1; return { count: 0, items: [], totalSizeBytes: 0 }; },
+      diagnoseDeletedWorkspaces: async () => {
+        diagnoseCalls += 1;
+        return {
+          count: deletedItems.length,
+          totalSessions: deletedItems.reduce((sum, i) => sum + i.totalCount, 0),
+          totalSizeBytes: deletedItems.reduce((sum, i) => sum + i.totalSizeBytes, 0),
+          items: deletedItems,
+        };
+      },
+      cleanDeletedWorkspaces: async (input) => {
+        cleanedCalls.push(input);
+        deletedItems = deletedItems.filter(item => !input.cwds.includes(item.cwd));
+        return { cleanedCwds: input.cwds, cleanedSessionIds: ["s1", "s2", "s3"], skippedCwds: [], failures: [] };
+      },
+      t: key => key,
+    };
+    const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
+    let tree;
+    const render = () => {
+      cursor = 0;
+      tree = client.__test.ArchivedSessionsSection(props);
+      const pending = effects;
+      effects = [];
+      pending.forEach(run => run());
+    };
+    render();
+    await tick();
+    render();
+    assert.equal(diagnoseCalls, 1, "首次挂载诊断一次已删除工作区");
+
+    const panel = nodes(tree).find(node => node.type?.name === "OrganizerPanel");
+    assert.equal(panel.props.deletedWorkspaces.count, 2);
+
+    // 触发单条清理打开确认弹窗
+    panel.props.onCleanDeletedWorkspace(deletedItems[0]);
+    render();
+    const confirmModal = nodes(tree).find(node => node.type?.name === "SettingsModal" && node.props.open === true);
+    assert.ok(confirmModal, "应打开已删除工作区清理确认弹窗");
+    assert.equal(confirmModal.props.title, "organizer.deletedWorkspaceConfirmTitle");
+
+    const footerButtons = nodes(confirmModal.props.footer).filter(node => typeof node.props?.onClick === "function");
+    const confirmBtn = footerButtons.at(-1);
+    await confirmBtn.props.onClick();
+    await tick();
+    render();
+
+    assert.deepEqual(cleanedCalls, [{ cwds: ["D:\\gone-proj"] }]);
+    assert.equal(diagnoseCalls, 2, "清理后应重新诊断已删除工作区");
+    assert.equal(orphanCalls, 2, "清理后应同步刷新孤儿诊断");
+    assert.equal(cacheCalls, 2, "清理后应同步刷新缓存诊断");
+
+    // 仅工作区列表引用变化（模拟官方「删除工作区」移除项目）时，自动重新诊断
+    workspaceSnapshot = { ...workspaceSnapshot, items: [] };
+    render();
+    await tick();
+    assert.equal(diagnoseCalls, 3, "工作区列表变化时应自动触发重新诊断");
+
+    for (const cleanup of cleanups) cleanup?.();
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});

@@ -4,11 +4,14 @@ import { copySessionText } from "./archive-discovery.js";
 import { Disclosure, NumberField } from "./plugin-ui.js";
 import type { CacheRepairState } from "./cache-rebuild-client.js";
 import type { CacheRebuildResult } from "./cache-rebuild-contract.js";
+import type { DeletedWorkspaceDiagnosis, DeletedWorkspaceResidual } from "./deleted-workspace-contract.js";
 interface OrganizerPanelProps {
  t: Translate; archived: boolean; busy: boolean; ready: boolean; days: string | number; onDays(value: string): void;
  count: number; onPreview(): void; progress?: BatchProgress | null; result?: (BatchResult & { kind?: OrganizeKind }) | null;
  onRetry(): void; undoCount: number; onUndo(): void; onReload(): void;
  orphanCount?: number; orphanSizeBytes?: number; orphanCleaning?: boolean; onCleanOrphans?(): void;
+ deletedWorkspaces?: DeletedWorkspaceDiagnosis | null; deletedWorkspaceCleaning?: boolean;
+ onCleanDeletedWorkspace?(item: DeletedWorkspaceResidual): void; onCleanMissingDeletedWorkspaces?(items: DeletedWorkspaceResidual[]): void;
  cacheCount?: number; cacheRepair?: CacheRepairState; onRebuildCaches?(): void; onRetryCaches?(): void; onReloadCaches?(): void; onDismissCaches?(): void;
 }
 function formatBytes(bytes?: number): string {
@@ -20,9 +23,10 @@ function formatBytes(bytes?: number): string {
 /** 整理控件沿用归档页按钮与颜色，避免复制完整设置页。 */
 export function createOrganizerPanel(React: typeof import("react"), Button?: import("react").ComponentType<Record<string, unknown>>) {
   const h = React.createElement;
-  function textButton(label: string, props: { disabled?: boolean; onClick(): void }) {
-    const Control = Button ?? ((buttonProps: { disabled?: boolean; onClick?: () => void; children?: import("react").ReactNode }) => h("button", { type: "button", disabled: buttonProps.disabled, onClick: buttonProps.onClick }, buttonProps.children));
-    return h(Control, { variant: "outline", size: "sm", ...props }, label);
+  function textButton(label: string, props: { disabled?: boolean; title?: string; danger?: boolean; onClick(): void }) {
+    const Control = Button ?? ((buttonProps: { disabled?: boolean; title?: string; className?: string; onClick?: () => void; children?: import("react").ReactNode }) => h("button", { type: "button", disabled: buttonProps.disabled, title: buttonProps.title, className: buttonProps.className, onClick: buttonProps.onClick }, buttonProps.children));
+    const { danger, ...rest } = props;
+    return h(Control, { variant: "outline", size: "sm", ...(danger ? { className: "dsham_btnDanger" } : {}), ...rest }, label);
   }
   function FailureDetails({ title, failures, separator, cacheTranslate }: { title: string; failures: CacheRebuildResult["failures"]; separator: string; cacheTranslate?: Translate }) {
     const [open, setOpen] = React.useState(false);
@@ -39,15 +43,51 @@ export function createOrganizerPanel(React: typeof import("react"), Button?: imp
     return h(Disclosure, { title, open, onToggle: () => setOpen(value => !value) }, list, copy,
       copyStatus && h("p", { role: copyStatus.failed ? "alert" : "status" }, copyStatus.message));
   }
-  return function OrganizerPanel({ t, archived, busy, ready, days, onDays, count, onPreview, progress, result, onRetry, undoCount, onUndo, onReload, orphanCount = 0, orphanSizeBytes = 0, orphanCleaning = false, onCleanOrphans, cacheCount = 0, cacheRepair, onRebuildCaches, onRetryCaches, onReloadCaches, onDismissCaches }: OrganizerPanelProps) {
+  function DeletedWorkspacesCard({ t, busy, deletedWorkspaces, deletedItems, missingDeletedItems, deletedWorkspaceCleaning, onCleanDeletedWorkspace, onCleanMissingDeletedWorkspaces }: {
+    t: Translate;
+    busy: boolean;
+    deletedWorkspaces?: DeletedWorkspaceDiagnosis | null;
+    deletedItems: DeletedWorkspaceResidual[];
+    missingDeletedItems: DeletedWorkspaceResidual[];
+    deletedWorkspaceCleaning: boolean;
+    onCleanDeletedWorkspace?(item: DeletedWorkspaceResidual): void;
+    onCleanMissingDeletedWorkspaces?(items: DeletedWorkspaceResidual[]): void;
+  }) {
+    const [deletedWorkspacesOpen, setDeletedWorkspacesOpen] = React.useState(true);
+    return h("div", { className: "dsham_organizer", "data-dsham-deleted-workspaces": "true" },
+      h("div", { className: "dsham_organizerControls" },
+        h("strong", null, t("organizer.deletedWorkspaceTitle", { n: deletedWorkspaces?.count ?? deletedItems.length, sessions: deletedWorkspaces?.totalSessions ?? 0, size: formatBytes(deletedWorkspaces?.totalSizeBytes ?? 0) })),
+        textButton(t(deletedWorkspacesOpen ? "organizer.deletedWorkspaceCollapse" : "organizer.deletedWorkspaceExpand"), { onClick: () => setDeletedWorkspacesOpen(value => !value) }),
+        missingDeletedItems.length > 0 && onCleanMissingDeletedWorkspaces && textButton(t(deletedWorkspaceCleaning ? "organizer.cleaning" : "organizer.deletedWorkspaceCleanMissing", { n: missingDeletedItems.length }), { disabled: busy || deletedWorkspaceCleaning, danger: true, onClick: () => onCleanMissingDeletedWorkspaces(missingDeletedItems) })),
+      h("p", null, t("organizer.deletedWorkspaceDesc")),
+      deletedWorkspacesOpen && h("div", { className: "dsham_deletedWorkspacesList" },
+        deletedItems.map(item => h("div", { key: item.cwd, className: "dsham_deletedWorkspaceRow" },
+          h("div", { className: "dsham_deletedWorkspaceInfo" },
+            h("div", { className: "dsham_deletedWorkspaceHead" },
+              h("strong", null, item.title),
+              h("span", { className: "dsham_deletedWorkspaceBadge" + (item.directoryExists ? "" : " is-missing") }, t(item.directoryExists ? "organizer.deletedWorkspacePresentBadge" : "organizer.deletedWorkspaceMissingBadge")),
+              item.hasActive && h("span", { className: "dsham_deletedWorkspaceBadge is-active" }, t("organizer.deletedWorkspaceActiveBadge"))),
+            h("div", { className: "dsham_deletedWorkspacePath" }, item.cwd),
+            h("p", null, t("organizer.deletedWorkspaceMeta", { unarchived: item.unarchivedCount, archived: item.archivedCount, hidden: item.hiddenCount, size: formatBytes(item.totalSizeBytes) }))),
+          onCleanDeletedWorkspace && textButton(t(deletedWorkspaceCleaning ? "organizer.cleaning" : "organizer.deletedWorkspaceCleanOne"), {
+            disabled: busy || deletedWorkspaceCleaning || item.hasActive,
+            danger: true,
+            title: item.hasActive ? t("organizer.deletedWorkspaceActiveHint") : undefined,
+            onClick: () => onCleanDeletedWorkspace(item)
+          })))));
+  }
+  return function OrganizerPanel({ t, archived, busy, ready, days, onDays, count, onPreview, progress, result, onRetry, undoCount, onUndo, onReload, orphanCount = 0, orphanSizeBytes = 0, orphanCleaning = false, onCleanOrphans, deletedWorkspaces, deletedWorkspaceCleaning = false, onCleanDeletedWorkspace, onCleanMissingDeletedWorkspaces, cacheCount = 0, cacheRepair, onRebuildCaches, onRetryCaches, onReloadCaches, onDismissCaches }: OrganizerPanelProps) {
+    const deletedItems = deletedWorkspaces?.items ?? [];
+    const missingDeletedItems = deletedItems.filter(item => !item.directoryExists && !item.hasActive);
     return h(React.Fragment, null,
-      h("style", null, ".dsham_organizer,.dsham_batchFeedback{display:grid;gap:12px;margin:0 0 16px;padding:14px 16px;border:0.5px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-2)}.dsham_organizerControls{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.dsham_organizer label{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--dsw-alias-label-primary)}.dsham_number{width:88px;height:32px;padding:0 10px;border:0.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}.dsham_number:hover{border-color:var(--dsw-alias-border-l3)}.dsham_number:focus{outline:none;border-color:var(--dsw-alias-state-business-primary)}.dsham_disclosure{display:inline-flex;align-items:center;gap:6px;padding:0;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer}.dsham_foldChevron{transition:transform 150ms ease}.dsham_foldChevron.is-open{transform:rotate(180deg)}.dsham_organizer p,.dsham_batchFeedback p{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary)}.dsham_batchFeedback progress{width:100%}.dsham_batchFeedback details{font-size:12px;overflow-wrap:anywhere}.dsham_archivePreview{max-height:260px;overflow:auto;display:grid;gap:8px;padding:8px 0}.dsham_archivePreview label{display:flex;gap:8px;align-items:center;overflow-wrap:anywhere}"),
+      h("style", null, ".dsham_organizer,.dsham_batchFeedback{display:grid;gap:12px;margin:0 0 16px;padding:14px 16px;border:0.5px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-2)}.dsham_organizerControls{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.dsham_organizer label{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--dsw-alias-label-primary)}.dsham_number{width:88px;height:32px;padding:0 10px;border:0.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}.dsham_number:hover{border-color:var(--dsw-alias-border-l3)}.dsham_number:focus{outline:none;border-color:var(--dsw-alias-state-business-primary)}.dsham_disclosure{display:inline-flex;align-items:center;gap:6px;padding:0;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer}.dsham_foldChevron{transition:transform 150ms ease}.dsham_foldChevron.is-open{transform:rotate(180deg)}.dsham_organizer p,.dsham_batchFeedback p{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary)}.dsham_batchFeedback progress{width:100%}.dsham_batchFeedback details{font-size:12px;overflow-wrap:anywhere}.dsham_archivePreview{max-height:260px;overflow:auto;display:grid;gap:8px;padding:8px 0}.dsham_archivePreview label{display:flex;gap:8px;align-items:center;overflow-wrap:anywhere}.dsham_deletedWorkspacesList{display:grid;gap:8px}.dsham_deletedWorkspaceRow{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px;border:0.5px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}.dsham_deletedWorkspaceInfo{min-width:0;flex:1 1 260px;display:grid;gap:4px}.dsham_deletedWorkspaceHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}.dsham_deletedWorkspacePath{font-size:12px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;word-break:break-all;font-family:monospace}.dsham_deletedWorkspaceBadge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:11px;line-height:16px;border:0.5px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}.dsham_deletedWorkspaceBadge.is-missing{color:var(--dsw-alias-state-error-primary,#ef7272);border-color:var(--dsw-alias-state-error-primary,#ef7272)}.dsham_deletedWorkspaceBadge.is-active{color:var(--dsw-alias-state-warning-primary,#e5a93c);border-color:var(--dsw-alias-state-warning-primary,#e5a93c)}"),
       (!archived || !ready) && h("div", { className: "dsham_organizer" }, h("div", { className: "dsham_organizerControls" },
         !ready && textButton(t("organizer.reloadFavorites"), { disabled: busy, onClick: onReload }),
         !archived && h(React.Fragment, null,
           h("label", null, t("organizer.idleDays"), h(NumberField, { min: 1, max: 36500, value: days === "" ? null : Number(days), disabled: busy, "aria-label": t("organizer.idleDays"), onChange: value => onDays(value == null ? "" : String(value)) })),
           textButton(t("organizer.preview", { n: count }), { disabled: busy || !ready || count === 0, onClick: onPreview }))),
       !archived && h("p", null, t("organizer.rules"))),
+      deletedItems.length > 0 && h(DeletedWorkspacesCard, { t, busy, deletedWorkspaces, deletedItems, missingDeletedItems, deletedWorkspaceCleaning, onCleanDeletedWorkspace, onCleanMissingDeletedWorkspaces }),
       orphanCount > 0 && h("div", { className: "dsham_organizer" },
         h("div", { className: "dsham_organizerControls" },
           h("strong", null, t("organizer.orphanTitle", { n: orphanCount })),
@@ -112,7 +152,25 @@ export const organizerZh = {
   "organizer.orphanDesc": "母会话已被外部删除，这些子代理在日常聊天列表中不可见，共占用约 {size} 磁盘空间。清理不可撤销。",
   "organizer.cleanOrphans": "清理全部孤儿",
   "organizer.cleaning": "清理中…",
-  "organizer.orphanCleanSuccess": "已成功清理 {n} 个无主子代理会话。"
+  "organizer.orphanCleanSuccess": "已成功清理 {n} 个无主子代理会话。",
+  "organizer.deletedWorkspaceTitle": "发现 {n} 个已删除工作区的残留（共 {sessions} 条会话 · 约 {size}）",
+  "organizer.deletedWorkspaceDesc": "这些会话的原工作区已从侧栏移除。清理仅删除 DSH 中的会话记录与缓存，绝不会删除本地项目文件夹。",
+  "organizer.deletedWorkspaceMissingBadge": "原目录已不存在",
+  "organizer.deletedWorkspacePresentBadge": "原目录仍在本地",
+  "organizer.deletedWorkspaceActiveBadge": "有会话运行中",
+  "organizer.deletedWorkspaceMeta": "未归档 {unarchived} · 已归档 {archived} · 隐藏占位/子代理 {hidden} · 约 {size}",
+  "organizer.deletedWorkspaceCleanOne": "清理残留",
+  "organizer.deletedWorkspaceCleanMissing": "清理已失效目录的残留（{n}）",
+  "organizer.deletedWorkspaceCollapse": "收起明细",
+  "organizer.deletedWorkspaceExpand": "展开明细",
+  "organizer.deletedWorkspaceActiveHint": "该工作区下有会话正在运行，请先停止后再清理",
+  "organizer.deletedWorkspaceConfirmTitle": "清理已删除工作区「{name}」的残留记录",
+  "organizer.deletedWorkspaceConfirmDesc": "将永久删除工作区路径 {cwd} 在 DSH 中的全部 {n} 条残留记录（含 {unarchived} 条未归档、{archived} 条已归档及 {hidden} 条隐藏空白/子代理记录）与相关缓存。本地项目文件夹（若仍存在）不会被删除，此操作不可恢复。",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "清理全部已失效目录的工作区残留",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "将永久删除 {n} 个本地目录已不存在的已删除工作区在 DSH 中的全部 {sessions} 条残留记录与相关缓存。此操作不可恢复。",
+  "organizer.deletedWorkspaceConfirmAction": "确认永久清理",
+  "organizer.deletedWorkspaceCleanSuccess": "已清理 {workspaces} 个已删除工作区的 {sessions} 条残留会话。",
+  "organizer.deletedWorkspaceCleanSkipped": "选中的残留记录已不在可清理状态，已跳过。"
 };
 
 export const organizerEn = {
@@ -143,7 +201,25 @@ export const organizerEn = {
   "organizer.orphanDesc": "Parent sessions were deleted externally. These subagents are hidden from normal chat lists and occupy ~{size} disk space. Removal cannot be undone.",
   "organizer.cleanOrphans": "Clean up all orphans",
   "organizer.cleaning": "Cleaning up…",
-  "organizer.orphanCleanSuccess": "Successfully cleaned up {n} orphan subagent sessions."
+  "organizer.orphanCleanSuccess": "Successfully cleaned up {n} orphan subagent sessions.",
+  "organizer.deletedWorkspaceTitle": "Found leftovers from {n} deleted workspaces ({sessions} sessions · ~{size})",
+  "organizer.deletedWorkspaceDesc": "These workspaces were removed from the sidebar, leaving session logs behind in DSH. Cleanup removes only DSH conversation records and caches, never your local project folders.",
+  "organizer.deletedWorkspaceMissingBadge": "Folder missing",
+  "organizer.deletedWorkspacePresentBadge": "Folder still on disk",
+  "organizer.deletedWorkspaceActiveBadge": "Active session",
+  "organizer.deletedWorkspaceMeta": "Unarchived {unarchived} · Archived {archived} · Hidden/Subagent {hidden} · ~{size}",
+  "organizer.deletedWorkspaceCleanOne": "Clean leftovers",
+  "organizer.deletedWorkspaceCleanMissing": "Clean missing-folder leftovers ({n})",
+  "organizer.deletedWorkspaceCollapse": "Collapse",
+  "organizer.deletedWorkspaceExpand": "Expand",
+  "organizer.deletedWorkspaceActiveHint": "A session under this workspace is running; stop it before cleaning up",
+  "organizer.deletedWorkspaceConfirmTitle": "Clean leftovers for deleted workspace \"{name}\"",
+  "organizer.deletedWorkspaceConfirmDesc": "Permanently deletes all {n} leftover records for {cwd} in DSH ({unarchived} unarchived, {archived} archived, {hidden} hidden/subagent) and their caches. Your local project folder (if any) will not be deleted. This cannot be undone.",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "Clean all missing-folder workspace leftovers",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Permanently deletes all {sessions} leftover records and caches in DSH across {n} deleted workspaces whose local folders no longer exist. This cannot be undone.",
+  "organizer.deletedWorkspaceConfirmAction": "Clean permanently",
+  "organizer.deletedWorkspaceCleanSuccess": "Cleaned {sessions} leftover sessions across {workspaces} deleted workspaces.",
+  "organizer.deletedWorkspaceCleanSkipped": "Selected leftovers are no longer eligible and were skipped."
 };
 
 export const organizerRu = {
@@ -174,7 +250,25 @@ export const organizerRu = {
   "organizer.orphanDesc": "Родительские сессии были удалены извне. Подагенты скрыты из обычных списков чатов и занимают ~{size} дискового пространства. Удаление необратимо.",
   "organizer.cleanOrphans": "Очистить всех сирот",
   "organizer.cleaning": "Очистка…",
-  "organizer.orphanCleanSuccess": "Успешно очищено {n} осиротевших подагентов."
+  "organizer.orphanCleanSuccess": "Успешно очищено {n} осиротевших подагентов.",
+  "organizer.deletedWorkspaceTitle": "Найдены остатки {n} удалённых рабочих областей ({sessions} сессий · ~{size})",
+  "organizer.deletedWorkspaceDesc": "Эти рабочие области были удалены из боковой панели, но их журналы остались в DSH. Очистка удаляет только записи и кеши DSH и никогда не затрагивает локальные папки проекта.",
+  "organizer.deletedWorkspaceMissingBadge": "Папка отсутствует",
+  "organizer.deletedWorkspacePresentBadge": "Папка на диске",
+  "organizer.deletedWorkspaceActiveBadge": "Активная сессия",
+  "organizer.deletedWorkspaceMeta": "Не в архиве {unarchived} · В архиве {archived} · Скрытые/подагенты {hidden} · ~{size}",
+  "organizer.deletedWorkspaceCleanOne": "Очистить остатки",
+  "organizer.deletedWorkspaceCleanMissing": "Очистить отсутствующие папки ({n})",
+  "organizer.deletedWorkspaceCollapse": "Свернуть",
+  "organizer.deletedWorkspaceExpand": "Развернуть",
+  "organizer.deletedWorkspaceActiveHint": "В этой рабочей области выполняется сессия; остановите её перед очисткой",
+  "organizer.deletedWorkspaceConfirmTitle": "Очистить остатки удалённой области «{name}»",
+  "organizer.deletedWorkspaceConfirmDesc": "Навсегда удалит все {n} оставшихся записей для {cwd} в DSH (неархивных: {unarchived}, в архиве: {archived}, скрытых/подагентов: {hidden}) и их кеши. Локальная папка проекта не будет удалена. Это действие необратимо.",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "Очистить остатки для всех отсутствующих папок",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Навсегда удалит все {sessions} оставшихся записей и кеши в DSH для {n} удалённых рабочих областей, чьих локальных папок больше нет на диске. Это действие необратимо.",
+  "organizer.deletedWorkspaceConfirmAction": "Удалить навсегда",
+  "organizer.deletedWorkspaceCleanSuccess": "Очищено {sessions} оставшихся сессий из {workspaces} удалённых рабочих областей.",
+  "organizer.deletedWorkspaceCleanSkipped": "Выбранные остатки уже недоступны для очистки и были пропущены."
 };
 export const organizerJa = {
   "organizer.cacheMissing": "{n} 件をスキップ：元のログが存在しません",
@@ -220,7 +314,25 @@ export const organizerJa = {
   "organizer.orphanDesc": "親セッションが外部で削除されたため、これらのサブエージェントは通常のチャット一覧に表示されず、約 {size} のディスク容量を消費しています。削除後は元に戻せません。",
   "organizer.cleanOrphans": "すべての孤立サブエージェントをクリーンアップ",
   "organizer.cleaning": "クリーンアップ中…",
-  "organizer.orphanCleanSuccess": "{n} 件の孤立サブエージェントセッションを正常にクリーンアップしました。"
+  "organizer.orphanCleanSuccess": "{n} 件の孤立サブエージェントセッションを正常にクリーンアップしました。",
+  "organizer.deletedWorkspaceTitle": "削除済みワークスペース {n} 件の残留が見つかりました（{sessions} セッション · 約 {size}）",
+  "organizer.deletedWorkspaceDesc": "これらのワークスペースはサイドバーから削除されましたが、ログが DSH に残っています。クリーンアップは DSH 内の会話記録とキャッシュのみを削除し、ローカルのプロジェクトフォルダは削除しません。",
+  "organizer.deletedWorkspaceMissingBadge": "フォルダなし",
+  "organizer.deletedWorkspacePresentBadge": "ローカルに存在",
+  "organizer.deletedWorkspaceActiveBadge": "実行中のセッションあり",
+  "organizer.deletedWorkspaceMeta": "未アーカイブ {unarchived} · アーカイブ済み {archived} · 非表示/サブエージェント {hidden} · 約 {size}",
+  "organizer.deletedWorkspaceCleanOne": "残留をクリーンアップ",
+  "organizer.deletedWorkspaceCleanMissing": "存在しないフォルダの残留をクリーンアップ（{n}）",
+  "organizer.deletedWorkspaceCollapse": "折りたたむ",
+  "organizer.deletedWorkspaceExpand": "展開する",
+  "organizer.deletedWorkspaceActiveHint": "実行中のセッションがあるため、停止してからクリーンアップしてください",
+  "organizer.deletedWorkspaceConfirmTitle": "削除済みワークスペース「{name}」の残留をクリーンアップ",
+  "organizer.deletedWorkspaceConfirmDesc": "DSH 内の {cwd} に残る全 {n} 件の記録（未アーカイブ {unarchived}、アーカイブ済み {archived}、非表示/サブエージェント {hidden}）とキャッシュを完全に削除します。ローカルのプロジェクトフォルダは削除されません。この操作は元に戻せません。",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "存在しないフォルダのワークスペース残留をすべてクリーンアップ",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "ローカルフォルダが既に存在しない {n} 件の削除済みワークスペースについて、DSH 内の全 {sessions} 件の残留記録とキャッシュを完全に削除します。この操作は元に戻せません。",
+  "organizer.deletedWorkspaceConfirmAction": "完全に削除",
+  "organizer.deletedWorkspaceCleanSuccess": "{workspaces} 件の削除済みワークスペースから {sessions} 件の残留セッションをクリーンアップしました。",
+  "organizer.deletedWorkspaceCleanSkipped": "選択された残留は対象外になったためスキップされました。"
 };
 
 export const organizerEs = {
@@ -267,7 +379,25 @@ export const organizerEs = {
   "organizer.orphanDesc": "Las sesiones principales fueron eliminadas externamente. Estos subagentes están ocultos de las listas normales de chat y ocupan ~{size} de espacio en disco. La eliminación no se puede deshacer.",
   "organizer.cleanOrphans": "Limpiar todos los huérfanos",
   "organizer.cleaning": "Limpiando…",
-  "organizer.orphanCleanSuccess": "Se limpiaron exitosamente {n} sesiones de subagentes huérfanos."
+  "organizer.orphanCleanSuccess": "Se limpiaron exitosamente {n} sesiones de subagentes huérfanos.",
+  "organizer.deletedWorkspaceTitle": "Se encontraron restos de {n} espacios de trabajo eliminados ({sessions} sesiones · ~{size})",
+  "organizer.deletedWorkspaceDesc": "Estos espacios de trabajo se quitaron de la barra lateral, pero sus registros siguen en DSH. La limpieza solo elimina registros y cachés de DSH, nunca sus carpetas locales.",
+  "organizer.deletedWorkspaceMissingBadge": "Carpeta inexistente",
+  "organizer.deletedWorkspacePresentBadge": "Carpeta aún en disco",
+  "organizer.deletedWorkspaceActiveBadge": "Sesión activa",
+  "organizer.deletedWorkspaceMeta": "Sin archivar {unarchived} · Archivadas {archived} · Ocultas/Subagentes {hidden} · ~{size}",
+  "organizer.deletedWorkspaceCleanOne": "Limpiar restos",
+  "organizer.deletedWorkspaceCleanMissing": "Limpiar carpetas inexistentes ({n})",
+  "organizer.deletedWorkspaceCollapse": "Contraer",
+  "organizer.deletedWorkspaceExpand": "Expandir",
+  "organizer.deletedWorkspaceActiveHint": "Hay una sesión activa en este espacio de trabajo; deténgala antes de limpiar",
+  "organizer.deletedWorkspaceConfirmTitle": "Limpiar restos del espacio eliminado \"{name}\"",
+  "organizer.deletedWorkspaceConfirmDesc": "Elimina permanentemente los {n} registros restantes de {cwd} en DSH ({unarchived} sin archivar, {archived} archivadas, {hidden} ocultas/subagentes) y sus cachés. Su carpeta local del proyecto no se eliminará. Esta acción no se puede deshacer.",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "Limpiar todos los restos de carpetas inexistentes",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Elimina permanentemente los {sessions} registros restantes y cachés en DSH de {n} espacios eliminados cuyas carpetas locales ya no existen. Esta acción no se puede deshacer.",
+  "organizer.deletedWorkspaceConfirmAction": "Eliminar permanentemente",
+  "organizer.deletedWorkspaceCleanSuccess": "Se limpiaron {sessions} sesiones restantes de {workspaces} espacios eliminados.",
+  "organizer.deletedWorkspaceCleanSkipped": "Los restos seleccionados ya no aplican y fueron omitidos."
 };
 
 export const organizerFr = {
@@ -314,7 +444,25 @@ export const organizerFr = {
   "organizer.orphanDesc": "Les sessions parentes ont été supprimées de l'extérieur. Ces sous-agents sont masqués des listes de discussion standard et occupent environ {size} d'espace disque. Cette suppression est irréversible.",
   "organizer.cleanOrphans": "Nettoyer tous les orphelins",
   "organizer.cleaning": "Nettoyage en cours…",
-  "organizer.orphanCleanSuccess": "{n} sessions de sous-agents orphelins ont été nettoyées avec succès."
+  "organizer.orphanCleanSuccess": "{n} sessions de sous-agents orphelins ont été nettoyées avec succès.",
+  "organizer.deletedWorkspaceTitle": "Résidus de {n} espaces de travail supprimés trouvés ({sessions} sessions · ~{size})",
+  "organizer.deletedWorkspaceDesc": "Ces espaces de travail ont été retirés de la barre latérale mais leurs journaux subsistent dans DSH. Le nettoyage supprime uniquement les enregistrements et caches DSH, jamais vos dossiers locaux.",
+  "organizer.deletedWorkspaceMissingBadge": "Dossier absent",
+  "organizer.deletedWorkspacePresentBadge": "Dossier sur le disque",
+  "organizer.deletedWorkspaceActiveBadge": "Session active",
+  "organizer.deletedWorkspaceMeta": "Non archivées {unarchived} · Archivées {archived} · Masquées/Sous-agents {hidden} · ~{size}",
+  "organizer.deletedWorkspaceCleanOne": "Nettoyer les résidus",
+  "organizer.deletedWorkspaceCleanMissing": "Nettoyer les dossiers absents ({n})",
+  "organizer.deletedWorkspaceCollapse": "Réduire",
+  "organizer.deletedWorkspaceExpand": "Développer",
+  "organizer.deletedWorkspaceActiveHint": "Une session est en cours dans cet espace ; arrêtez-la avant de nettoyer",
+  "organizer.deletedWorkspaceConfirmTitle": "Nettoyer les résidus de l'espace supprimé « {name} »",
+  "organizer.deletedWorkspaceConfirmDesc": "Supprime définitivement les {n} enregistrements restants pour {cwd} dans DSH ({unarchived} non archivées, {archived} archivées, {hidden} masquées/sous-agents) ainsi que leurs caches. Votre dossier local ne sera pas supprimé. Action irréversible.",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "Nettoyer tous les résidus de dossiers absents",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Supprime définitivement les {sessions} enregistrements et caches DSH de {n} espaces supprimés dont les dossiers locaux n'existent plus. Action irréversible.",
+  "organizer.deletedWorkspaceConfirmAction": "Supprimer définitivement",
+  "organizer.deletedWorkspaceCleanSuccess": "{sessions} sessions résiduelles nettoyées sur {workspaces} espaces supprimés.",
+  "organizer.deletedWorkspaceCleanSkipped": "Les résidus sélectionnés ne sont plus éligibles et ont été ignorés."
 };
 
 export const organizerDe = {
@@ -361,7 +509,25 @@ export const organizerDe = {
   "organizer.orphanDesc": "Übergeordnete Sitzungen wurden extern gelöscht. Diese Subagenten sind in normalen Chatlisten ausgeblendet und belegen ca. {size} Speicherplatz. Das Löschen kann nicht rückgängig gemacht werden.",
   "organizer.cleanOrphans": "Alle verwaisten bereinigen",
   "organizer.cleaning": "Wird bereinigt…",
-  "organizer.orphanCleanSuccess": "{n} verwaiste Subagenten-Sitzungen erfolgreich bereinigt."
+  "organizer.orphanCleanSuccess": "{n} verwaiste Subagenten-Sitzungen erfolgreich bereinigt.",
+  "organizer.deletedWorkspaceTitle": "Reste von {n} gelöschten Arbeitsbereichen gefunden ({sessions} Sitzungen · ca. {size})",
+  "organizer.deletedWorkspaceDesc": "Diese Arbeitsbereiche wurden aus der Seitenleiste entfernt, ihre Protokolle liegen jedoch noch in DSH. Die Bereinigung löscht nur DSH-Einträge und Caches, niemals lokale Projektordner.",
+  "organizer.deletedWorkspaceMissingBadge": "Ordner fehlt",
+  "organizer.deletedWorkspacePresentBadge": "Ordner vorhanden",
+  "organizer.deletedWorkspaceActiveBadge": "Aktive Sitzung",
+  "organizer.deletedWorkspaceMeta": "Nicht archiviert {unarchived} · Archiviert {archived} · Versteckt/Subagenten {hidden} · ca. {size}",
+  "organizer.deletedWorkspaceCleanOne": "Reste bereinigen",
+  "organizer.deletedWorkspaceCleanMissing": "Fehlende Ordner bereinigen ({n})",
+  "organizer.deletedWorkspaceCollapse": "Einklappen",
+  "organizer.deletedWorkspaceExpand": "Ausklappen",
+  "organizer.deletedWorkspaceActiveHint": "Eine Sitzung in diesem Arbeitsbereich läuft noch; bitte vorher stoppen",
+  "organizer.deletedWorkspaceConfirmTitle": "Reste des gelöschten Arbeitsbereichs „{name}“ bereinigen",
+  "organizer.deletedWorkspaceConfirmDesc": "Löscht alle {n} verbliebenen Einträge für {cwd} in DSH ({unarchived} nicht archiviert, {archived} archiviert, {hidden} versteckt/Subagenten) samt Caches dauerhaft. Ihr lokaler Projektordner bleibt erhalten. Dies kann nicht rückgängig gemacht werden.",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "Alle Reste fehlender Arbeitsbereichsordner bereinigen",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Löscht alle {sessions} verbliebenen DSH-Einträge und Caches für {n} gelöschte Arbeitsbereiche, deren lokale Ordner nicht mehr existieren, dauerhaft. Dies kann nicht rückgängig gemacht werden.",
+  "organizer.deletedWorkspaceConfirmAction": "Dauerhaft bereinigen",
+  "organizer.deletedWorkspaceCleanSuccess": "{sessions} verbliebene Sitzungen aus {workspaces} gelöschten Arbeitsbereichen bereinigt.",
+  "organizer.deletedWorkspaceCleanSkipped": "Ausgewählte Reste sind nicht mehr bereinigbar und wurden übersprungen."
 };
 
 export const organizerPt = {
@@ -408,5 +574,23 @@ export const organizerPt = {
   "organizer.orphanDesc": "Sessões principais foram excluídas externamente. Estes subagentes estão ocultos das listas de bate-papo normais e ocupam ~{size} de espaço em disco. A exclusão não pode ser desfeita.",
   "organizer.cleanOrphans": "Limpar todos os órfãos",
   "organizer.cleaning": "Limpando…",
-  "organizer.orphanCleanSuccess": "{n} sessões de subagentes órfãos limpas com sucesso."
+  "organizer.orphanCleanSuccess": "{n} sessões de subagentes órfãos limpas com sucesso.",
+  "organizer.deletedWorkspaceTitle": "Encontrados resquícios de {n} espaços de trabalho excluídos ({sessions} sessões · ~{size})",
+  "organizer.deletedWorkspaceDesc": "Estes espaços de trabalho foram removidos da barra lateral, mas seus registros continuam no DSH. A limpeza remove apenas registros e caches no DSH, nunca suas pastas locais.",
+  "organizer.deletedWorkspaceMissingBadge": "Pasta ausente",
+  "organizer.deletedWorkspacePresentBadge": "Pasta no disco",
+  "organizer.deletedWorkspaceActiveBadge": "Sessão ativa",
+  "organizer.deletedWorkspaceMeta": "Não arquivadas {unarchived} · Arquivadas {archived} · Ocultas/Subagentes {hidden} · ~{size}",
+  "organizer.deletedWorkspaceCleanOne": "Limpar resquícios",
+  "organizer.deletedWorkspaceCleanMissing": "Limpar pastas ausentes ({n})",
+  "organizer.deletedWorkspaceCollapse": "Recolher",
+  "organizer.deletedWorkspaceExpand": "Expandir",
+  "organizer.deletedWorkspaceActiveHint": "Há uma sessão ativa neste espaço de trabalho; pare-a antes de limpar",
+  "organizer.deletedWorkspaceConfirmTitle": "Limpar resquícios do espaço excluído \"{name}\"",
+  "organizer.deletedWorkspaceConfirmDesc": "Exclui permanentemente todos os {n} registros restantes de {cwd} no DSH ({unarchived} não arquivadas, {archived} arquivadas, {hidden} ocultas/subagentes) e seus caches. Sua pasta local do projeto não será excluída. Esta ação não pode ser desfeita.",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "Limpar todos os resquícios de pastas ausentes",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Exclui permanentemente todos os {sessions} registros e caches no DSH de {n} espaços excluídos cujas pastas locais não existem mais. Esta ação não pode ser desfeita.",
+  "organizer.deletedWorkspaceConfirmAction": "Limpar permanentemente",
+  "organizer.deletedWorkspaceCleanSuccess": "{sessions} sessões restantes limpas em {workspaces} espaços excluídos.",
+  "organizer.deletedWorkspaceCleanSkipped": "Os resquícios selecionados não são mais elegíveis e foram ignorados."
 };

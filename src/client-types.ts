@@ -1,5 +1,6 @@
 import type * as React from "react";
 import type { CacheDiagnosis, CacheRebuildResult, CacheCandidate } from "./cache-rebuild-contract.js";
+import type { DeletedWorkspaceDiagnosis, DeletedWorkspaceResidual, CleanDeletedWorkspacesTarget, CleanDeletedWorkspacesResult } from "./deleted-workspace-contract.js";
 import type { SessionSummary, BatchResult, BatchProgress, OrganizeKind, OrganizeOptions, Translate } from "./contracts.js";
 import type { ArchivePreviewResult } from "./archive-discovery.js";
 
@@ -66,12 +67,15 @@ export interface ArchiveProps {
   favoriteSync?: FavoriteSync;
   diagnoseOrphanSubagents?(): Promise<{ count: number; items: { sessionId: string; parentSessionId: string; createdAt: number; sizeBytes: number }[]; totalSizeBytes: number }>;
   cleanOrphanSubagents?(target?: { sessionIds?: string[] }): Promise<{ cleanedSessionIds: string[]; skippedSessionIds: string[]; failures: { sessionId: string; message: string }[] }>;
+  diagnoseDeletedWorkspaces?(): Promise<DeletedWorkspaceDiagnosis>;
+  cleanDeletedWorkspaces?(target?: CleanDeletedWorkspacesTarget): Promise<CleanDeletedWorkspacesResult>;
   organizeBatch?: (kind: OrganizeKind, ids: readonly string[], options?: OrganizeOptions) => Promise<BatchResult>;
   useSessionPendingInteraction?: PendingHook; useSessionStatus?: StatusHook;
 }
 export type ArchiveBatchResult = BatchResult & { kind: OrganizeKind; tab: string };
 export type ArchiveRetry = { kind: OrganizeKind; ids: string[]; idle: boolean };
 export type ArchiveDeleteTarget = { kind: "session"; session: ClientSession } | { kind: "batch"; target: BatchTarget; displayScope?: BatchTarget["scope"]; title?: string; count: number };
+export type { DeletedWorkspaceDiagnosis, DeletedWorkspaceResidual, CleanDeletedWorkspacesTarget, CleanDeletedWorkspacesResult };
 export interface SearchPage { items: { sessionId: string; snippet: string }[]; hasMore: boolean }
 export interface RowDrag { marker?: "before" | "after" | null; active: boolean; start(): void; end(): void; hover(half: "before" | "after"): void; drop(half: "before" | "after"): void }
 export type { Translate, BatchResult, BatchProgress, OrganizeKind, OrganizeOptions };

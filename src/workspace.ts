@@ -11,13 +11,15 @@ import type { Schema } from "./contracts.js";
 import type { TypertGatewayBinding } from "@deepseek-ai/dsh-typert-protocol";
 type BatchTarget = { scope: "all" | "ungrouped" } | { scope: "workspace"; workspaceId: string } | { scope: "sessions"; sessionIds: string[] };
 import { discoveryInvocations, searchInputSchema, previewInputSchema, extractConversation, findContentMatch, previewConversation } from "./archive-discovery.js";
-import { lstat, readdir, rm } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { lstat, readdir, realpath, rm, rmdir, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, normalize, parse, resolve } from "node:path";
 import { WorkspaceRegistry } from "@deepseek-ai/dsh-workspace";
 import { bindTypertRemote, Remote } from "@deepseek-ai/dsh-typert-protocol";
 import { sessionDir } from "@deepseek-ai/dsh-spill-local";
 import { defineDomain } from "@deepseek-ai/dsh-storage-domain";
 import { favoriteInputSchema, favoriteStateSchema, favoriteInvocations } from "./archive-organizer.js";
+import { cleanDeletedWorkspacesTargetSchema, deletedWorkspaceInvocations } from "./deleted-workspace-contract.js";
+import type { CleanDeletedWorkspacesResult, DeletedWorkspaceDiagnosis, DeletedWorkspaceResidual } from "./deleted-workspace-contract.js";
 import { moveSessionToWorkspace } from "./session-move.js";
 import type { SessionMoveResult, SessionMoveContext } from "./session-move.js";
 
@@ -173,6 +175,8 @@ const ARCHIVE_REMOTE_METHODS = [
 	"diagnoseSessionCaches",
 	"rebuildSessionCaches",
 	"cleanOrphanSubagents",
+	"diagnoseDeletedWorkspaces",
+	"cleanDeletedWorkspaces",
 	"moveSessionToWorkspace",
 ] as const;
 function markRemoteMethod(instance: object, method: string) {
@@ -342,6 +346,7 @@ const ARCHIVE_MANAGER_INVOCATIONS = [
 	...cacheRebuildInvocations(),
 	...favoriteInvocations(),
 	...discoveryInvocations(),
+	...deletedWorkspaceInvocations(),
 	{
 		id: "@michengai/dsh-archive-manager#workspaceRegistry/unarchiveSession",
 		service: "workspaceRegistry",
@@ -957,7 +962,6 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 				: {}),
 		});
 	}
-
 	/** 删除未知会话遗留的投影行、spill、工作区记账和归档标记。 */
 	async cleanupUnknownArchivedSession(sessionId: string) {
 		const projCache = this.ctx.get("sessionProjectionCache");
@@ -1349,6 +1353,289 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 
 			return { cleanedSessionIds, skippedSessionIds, failures };
 		});
+	}
+	/**
+	 * 诊断已被官方「删除工作区」移除登记、但会话日志与缓存仍残留在 DSH 中的原工作区路径。
+	 * 按规范化 cwd 聚合，包含未归档、已归档与隐藏占位/旁路/子代理会话；永不涉及本地目录删除。
+	 */
+	async diagnoseDeletedWorkspaces(): Promise<DeletedWorkspaceDiagnosis> {
+		const { groups } = await this.collectDetachedWorkspaceGroups();
+		const items: DeletedWorkspaceResidual[] = groups.map((group) => ({
+			cwd: group.cwd,
+			title: group.title,
+			directoryExists: group.directoryExists,
+			unarchivedCount: group.unarchivedCount,
+			archivedCount: group.archivedCount,
+			hiddenCount: group.hiddenCount,
+			totalCount: group.headers.length,
+			hasActive: group.activeDetails.length > 0,
+			totalSizeBytes: group.totalSizeBytes,
+		}));
+		return {
+			count: items.length,
+			totalSessions: items.reduce((sum, item) => sum + item.totalCount, 0),
+			totalSizeBytes: items.reduce((sum, item) => sum + item.totalSizeBytes, 0),
+			items,
+		};
+	}
+	/**
+	 * 清理指定已删除工作区路径（cwd）下在 DSH 内的全部残留会话与缓存。
+	 * 未传 cwds 时仅清理“原目录已不存在”的失效工作区，防止误清仍在本地的目录。
+	 */
+	async cleanDeletedWorkspaces(input?: unknown): Promise<CleanDeletedWorkspacesResult> {
+		const target = cleanDeletedWorkspacesTargetSchema.parse(input);
+		return this.enqueueOperation(async () => {
+			const { groups, storedHeaders, pathCache, resolvePath } = await this.collectDetachedWorkspaceGroups();
+			const byKey = new Map(groups.map((group) => [group.canonicalKey, group]));
+			const byRaw = new Map(groups.map((group) => [group.cwd, group]));
+			const selected = [];
+			const seenKeys = new Set<string>();
+			const skippedCwds: string[] = [];
+
+			if (target.cwds !== undefined) {
+				for (const rawCwd of [...new Set(target.cwds)]) {
+					let matched = byRaw.get(rawCwd);
+					if (matched === void 0) {
+						const info = await resolvePath(rawCwd, pathCache);
+						matched = byKey.get(info.canonicalKey) ?? byKey.get(info.lexicalKey);
+					}
+					if (matched === void 0) {
+						skippedCwds.push(rawCwd);
+						continue;
+					}
+					if (!seenKeys.has(matched.canonicalKey)) {
+						seenKeys.add(matched.canonicalKey);
+						selected.push(matched);
+					}
+				}
+			} else {
+				for (const group of groups) {
+					if (!group.directoryExists) {
+						seenKeys.add(group.canonicalKey);
+						selected.push(group);
+					}
+				}
+			}
+
+			const persistence = this.ctx.get("sessionPersistence");
+			const cleanedCwds: string[] = [];
+			const cleanedSessionIds: string[] = [];
+			const failures: { cwd: string; message: string }[] = [];
+
+			for (const group of selected) {
+				if (group.activeDetails.length > 0) {
+					failures.push({ cwd: group.cwd, message: group.activeDetails.join("; ").slice(0, 400) });
+					continue;
+				}
+				const bucketDirs = new Set<string>();
+				if (persistence !== void 0 && typeof persistence.locate === "function") {
+					for (const header of group.headers) {
+						try {
+							const location = persistence.locate(header);
+							if (location !== void 0 && typeof location.path === "string") {
+								const directory = jsonlSessionDirectory(persistence, header, location);
+								if (directory !== void 0) {
+									const bucket = dirname(directory);
+									const bucketName = basename(bucket);
+									if (bucketName.startsWith("--") && bucketName.endsWith("--")) {
+										bucketDirs.add(bucket);
+									}
+								}
+							}
+						} catch {
+							// 桶目录清理仅为尽力而为收尾，不阻断会话清理
+						}
+					}
+				}
+				// 先删非 subagent 会话（deleteSessionCore 会同步级联子代理），再兜底其余隐藏记录。
+				const ordered = [...group.headers].sort((a, b) => {
+					const aSub = a.origin === "subagent" ? 1 : 0;
+					const bSub = b.origin === "subagent" ? 1 : 0;
+					return aSub - bSub;
+				});
+				let groupFailed = false;
+				for (const header of ordered) {
+					try {
+						if (!(await this.sessionKnown(header.id))) continue;
+						await this.deleteSessionCore(header.id, storedHeaders);
+						cleanedSessionIds.push(header.id);
+					} catch (error) {
+						failures.push({ cwd: group.cwd, message: deletionFailureMessage(error) });
+						groupFailed = true;
+						break;
+					}
+				}
+				if (!groupFailed) {
+					for (const bucketDir of bucketDirs) {
+						try {
+							const rest = await readdir(bucketDir);
+							if (rest.length === 0) await rmdir(bucketDir);
+						} catch {
+							// 忽略已被清理或非空目录
+						}
+					}
+					cleanedCwds.push(group.cwd);
+				}
+			}
+
+			return { cleanedCwds, cleanedSessionIds, skippedCwds, failures };
+		});
+	}
+	async collectDetachedWorkspaceGroups() {
+		const lexicalNormalizePath = (rawPath: string): string => {
+			const resolved = normalize(resolve(rawPath));
+			const root = parse(resolved).root;
+			const trimmed = resolved === root ? resolved : resolved.replace(/[\\/]+$/, "");
+			return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
+		};
+		const trimDisplayPath = (rawPath: string): string => {
+			const resolved = normalize(resolve(rawPath));
+			const root = parse(resolved).root;
+			return resolved === root ? resolved : resolved.replace(/[\\/]+$/, "");
+		};
+		const pathCache = new Map<string, { canonicalKey: string; lexicalKey: string; displayPath: string; directoryExists: boolean }>();
+		const resolvePath = async (rawPath: string, cache: typeof pathCache) => {
+			const cached = cache.get(rawPath);
+			if (cached !== void 0) return cached;
+			const lexicalKey = lexicalNormalizePath(rawPath);
+			let canonicalKey = lexicalKey;
+			let displayPath = trimDisplayPath(rawPath);
+			let directoryExists = false;
+			try {
+				const info = await stat(rawPath);
+				if (info.isDirectory()) {
+					directoryExists = true;
+					try {
+						const real = await realpath(rawPath);
+						canonicalKey = lexicalNormalizePath(real);
+						displayPath = trimDisplayPath(real);
+					} catch {
+						// 保留词法路径
+					}
+				}
+			} catch {
+				directoryExists = false;
+			}
+			const entry = { canonicalKey, lexicalKey, displayPath, directoryExists };
+			cache.set(rawPath, entry);
+			return entry;
+		};
+
+		const state = this.requireState();
+		const table = this.requireTable();
+		const accountedSessionIds = new Set<string>();
+		const registeredKeys = new Set<string>();
+		for (const workspaceId of state.workspaceIds) {
+			const ws = table.get(workspaceId);
+			if (ws === void 0) continue;
+			for (const sessionId of ws.sessionIds) accountedSessionIds.add(sessionId);
+			if (typeof ws.path === "string" && ws.path.length > 0) {
+				registeredKeys.add(lexicalNormalizePath(ws.path));
+				const resolved = await resolvePath(ws.path, pathCache);
+				registeredKeys.add(resolved.canonicalKey);
+			}
+		}
+
+		const persistence = this.ctx.get("sessionPersistence");
+		const storedHeaders = persistence !== void 0 && typeof persistence.list === "function"
+			? await this.listStoredHeaders()
+			: [];
+		const headersById = new Map<string, Header>();
+		for (const header of storedHeaders) {
+			if (typeof header?.id === "string" && header.id.length > 0) {
+				headersById.set(header.id, header);
+			}
+		}
+		for (const session of this.ctx.get("sessions")?.list?.() ?? []) {
+			if (session?.header && typeof session.header.id === "string" && session.header.id.length > 0) {
+				headersById.set(session.header.id, session.header as Header);
+			}
+		}
+
+		const archivedSet = new Set(state.archivedSessionIds);
+		const projCache = this.ctx.get("sessionProjectionCache");
+		const groupsMap = new Map<string, {
+			canonicalKey: string;
+			cwd: string;
+			title: string;
+			directoryExists: boolean;
+			unarchivedCount: number;
+			archivedCount: number;
+			hiddenCount: number;
+			activeDetails: string[];
+			totalSizeBytes: number;
+			headers: Header[];
+		}>();
+
+		for (const header of headersById.values()) {
+			if (accountedSessionIds.has(header.id) || header.id.startsWith("im:")) continue;
+			if (typeof header.cwd !== "string" || header.cwd.length === 0 || !isAbsolute(header.cwd)) continue;
+			const info = await resolvePath(header.cwd, pathCache);
+			if (registeredKeys.has(info.canonicalKey) || registeredKeys.has(info.lexicalKey)) continue;
+
+			let group = groupsMap.get(info.canonicalKey);
+			if (group === void 0) {
+				const title = basename(info.displayPath) || info.displayPath;
+				group = {
+					canonicalKey: info.canonicalKey,
+					cwd: info.displayPath,
+					title,
+					directoryExists: info.directoryExists,
+					unarchivedCount: 0,
+					archivedCount: 0,
+					hiddenCount: 0,
+					activeDetails: [],
+					totalSizeBytes: 0,
+					headers: [],
+				};
+				groupsMap.set(info.canonicalKey, group);
+			}
+
+			const snapshot = typeof projCache?.cachedSnapshot === "function" ? projCache.cachedSnapshot(header) : undefined;
+			const rawMeta = (snapshot?.values as Record<string, unknown> | undefined)?.sessionListMetadata;
+			const isBlank = typeof rawMeta === "object" && rawMeta !== null && !Array.isArray(rawMeta) && (rawMeta as Record<string, unknown>).blank === true;
+			const isHidden = header.origin === "subagent" || header.origin === "side" || isBlank;
+			if (isHidden) group.hiddenCount += 1;
+			else if (archivedSet.has(header.id)) group.archivedCount += 1;
+			else group.unarchivedCount += 1;
+
+			if (typeof this.ctx.waterfall === "function") {
+				const activity = await this.ctx.waterfall(
+					"workspace/session-activity",
+					{ sessionId: header.id as never },
+					() => Promise.resolve([]),
+				);
+				if (Array.isArray(activity) && activity.length > 0) {
+					const kinds = activity
+						.map((entry: { kind?: unknown }) => entry?.kind)
+						.filter((k): k is string => typeof k === "string" && k.length > 0);
+					group.activeDetails.push(`session "${header.id}" is active (${kinds.join(", ") || "running"})`);
+				}
+			}
+
+			let sizeBytes = 0;
+			try {
+				if (persistence !== void 0 && typeof persistence.locate === "function") {
+					const location = persistence.locate(header);
+					if (location !== void 0 && typeof location.path === "string") {
+						const directory = jsonlSessionDirectory(persistence, header, location);
+						sizeBytes = await estimatePathSize(directory ?? location.path);
+					}
+				}
+			} catch {
+				sizeBytes = 0;
+			}
+			group.totalSizeBytes += sizeBytes;
+			group.headers.push(header);
+		}
+
+		const groups = [...groupsMap.values()].sort((a, b) => {
+			if (a.directoryExists !== b.directoryExists) return a.directoryExists ? 1 : -1;
+			if (a.totalSizeBytes !== b.totalSizeBytes) return b.totalSizeBytes - a.totalSizeBytes;
+			if (a.headers.length !== b.headers.length) return b.headers.length - a.headers.length;
+			return a.cwd < b.cwd ? -1 : a.cwd > b.cwd ? 1 : 0;
+		});
+		return { groups, storedHeaders, pathCache, resolvePath };
 	}
 	/**
 	 * 安全跨工作区会话移动：支持未分组归并及带备份的跨目录物理迁移。
