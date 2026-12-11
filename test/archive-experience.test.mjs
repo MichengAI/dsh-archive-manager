@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { openArchivedConversation, allowArchivedNavigation, ArchiveNavigationError, formatArchiveNavigationError, currentSessionId, sessionIsCurrent } from "../src/archive-experience.ts";
+import { openArchivedConversation, allowArchivedNavigation, ArchiveNavigationError, formatArchiveNavigationError, currentSessionId, sessionIsCurrent, captureDeleteViewState, clearDeletedSessionView } from "../src/archive-experience.ts";
 
 test("保留信息边界容忍原始值与不可调用的快照字段", () => {
   for (const source of [{ getSnapshot: 42 }, "raw", null, undefined, {}]) {
@@ -278,5 +278,64 @@ test("导航错误按界面语言翻译，宿主错误保留原始消息", () =>
     assert.equal(formatArchiveNavigationError(new Error("remote disconnected"), t), "remote disconnected");
     assert.equal(formatArchiveNavigationError("connection lost", t), "connection lost");
     assert.equal(formatArchiveNavigationError(null, t), "null");
+  }
+});
+
+test("clearDeletedSessionView 容忍 clearMain 异常、降级 startSession 仅告警一次，且不误清中途切走的新归档会话", () => {
+  // 1. clearMain 抛错时记录告警并尝试回退 startSession，不向外抛错
+  {
+    const warnings = [];
+    const calls = [];
+    const sessions = {
+      list: { getSnapshot: () => ({ byId: { s1: { id: "s1", retainedBy: { mainView: 1 } } } }) },
+      retainInfo: (id) => ({ retainedBy: { mainView: id === "s1" ? 1 : 0 } }),
+    };
+    const before = captureDeleteViewState(sessions, ["s1"]);
+    const nav = {
+      clearMain() { calls.push("clearMain"); throw new Error("clearMain boom"); },
+      startSession() { calls.push("startSession"); },
+    };
+    const cleared = clearDeletedSessionView(nav, sessions, before, ["s1"], { warn: (...args) => warnings.push(args) });
+    assert.equal(cleared, true);
+    assert.deepEqual(calls, ["clearMain", "startSession"]);
+    assert.equal(warnings.length, 1);
+  }
+
+  // 2. 缺失 clearMain 回退 startSession 时只打一次一次性 warn
+  {
+    const warnings = [];
+    const calls = [];
+    const warn = (...args) => warnings.push(args);
+    const sessions = {
+      list: { getSnapshot: () => ({ byId: { s1: { id: "s1", retainedBy: { mainView: 1 } } } }) },
+      retainInfo: (id) => ({ retainedBy: { mainView: id === "s1" ? 1 : 0 } }),
+    };
+    const before = captureDeleteViewState(sessions, ["s1"]);
+    const nav = { startSession() { calls.push("startSession"); } };
+    assert.equal(clearDeletedSessionView(nav, sessions, before, ["s1"], { warn }), true);
+    assert.equal(clearDeletedSessionView(nav, sessions, before, ["s1"], { warn }), true);
+    assert.deepEqual(calls, ["startSession", "startSession"]);
+    assert.equal(warnings.length, 1);
+  }
+
+  // 3. 删除前正查看不在 byId 的已归档会话 sArch1，RPC 期间用户切到不在 byId 的另一已归档会话 sArch2，不得误清
+  {
+    let activeId = "sArch1";
+    const calls = [];
+    const sessions = {
+      list: { getSnapshot: () => ({ byId: {} }) },
+      retainInfo: (id) => ({ retainedBy: { mainView: id === activeId ? 1 : 0 } }),
+    };
+    const before = captureDeleteViewState(sessions, ["sArch1", "sOther"]);
+    activeId = "sArch2";
+    const cleared = clearDeletedSessionView(
+      { clearMain() { calls.push("clearMain"); } },
+      sessions,
+      before,
+      ["sArch1"],
+      { archivedSessionIds: ["sArch2"] },
+    );
+    assert.equal(cleared, false);
+    assert.deepEqual(calls, []);
   }
 });

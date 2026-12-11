@@ -4014,7 +4014,16 @@ export function startArchiveClient(require: HostRequire) {
                     throw new Error(errorMessage((outcome as { error?: unknown }).error ?? "Session list refresh failed"));
                 }
             };
-            const cleanOrphanSubagents: RegistryCalls["cleanOrphanSubagents"] = (input = {}) => registryCall("cleanOrphanSubagents", input ?? {});
+            const cleanOrphanSubagents: RegistryCalls["cleanOrphanSubagents"] = async (input = {}) => {
+                const candidateIds = Array.isArray(input?.sessionIds) ? input.sessionIds : archivedSessionIdsAt();
+                const beforeView = captureDeleteViewState(ctx.sessions, candidateIds);
+                const result = await registryCall("cleanOrphanSubagents", input ?? {});
+                // 仅传入实际被物理删除的 cleanedSessionIds，绝不把未满足孤儿条件的 skippedSessionIds 当作已删除。
+                clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, result?.cleanedSessionIds ?? [], {
+                    archivedSessionIds: archivedSessionIdsAt(),
+                });
+                return result;
+            };
             const searchArchivedContent: RegistryCalls["searchArchivedContent"] = input => registryCall("searchArchivedContent", input);
             const searchSessionContent: RegistryCalls["searchSessionContent"] = input => registryCall("searchSessionContent", input);
             const previewArchivedSession: RegistryCalls["previewArchivedSession"] = input => registryCall("previewArchivedSession", input);
@@ -4027,6 +4036,7 @@ export function startArchiveClient(require: HostRequire) {
             /** 视图选项里的「只看收藏」开关：状态存本地，可见性每次重算。 */
             const favoritesOnly = setupWorkspaceFavoritesOnly(ctx, favoriteRowStore, () => ctx.locale.bind(NS), () => sidebarController?.getSidebarFavoriteStarMode?.() ?? (sidebarController?.isSidebarFavoriteStarEnabled() ?? true));
             ctx.effect(() => () => favoritesOnly.dispose(), "archive-manager: favorites only filter");
+            const archivedSessionIdsAt = () => ctx.workspaces?.list?.getSnapshot?.()?.archivedSessionIds ?? [];
             const organizeBatch = createSessionOrganizer({
 				workspaces: ctx.workspaces.list, sessions: ctx.sessions.list,
 				archive: (id) => ctx.workspaces.archiveSession(id), restore: async (id) => { await unarchiveOne(id); return undefined; },
@@ -4036,7 +4046,9 @@ export function startArchiveClient(require: HostRequire) {
 					const beforeView = captureDeleteViewState(ctx.sessions, [id]);
 					const result = await registry.deleteSession(id);
 					if (!result.ok) throw new Error(result.error.message);
-					clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, [id]);
+					clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, [id], {
+						archivedSessionIds: archivedSessionIdsAt(),
+					});
 				},
 				getFavorites: favoriteSessions, refresh: () => ctx.sessions.refresh?.(), currentSessionId
 			});
@@ -4050,7 +4062,9 @@ export function startArchiveClient(require: HostRequire) {
 				const beforeView = captureDeleteViewState(ctx.sessions, [sessionId]);
 				const result = await registry.deleteSession(sessionId);
 				if (!result.ok) throw new Error(result.error.message);
-				clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, [sessionId]);
+				clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, [sessionId], {
+					archivedSessionIds: archivedSessionIdsAt(),
+				});
 				// 删除已在宿主侧落盘并推送移除事件，全量列表刷新放到后台执行，不阻断确认弹窗关闭。
 				void refreshSessionList();
 			};
@@ -4074,14 +4088,16 @@ export function startArchiveClient(require: HostRequire) {
 				if (registry === void 0) throw new Error("archive-manager remote service is unavailable");
 				const candidateIds = target.scope === "sessions"
 					? target.sessionIds
-					: (ctx.workspaces.list?.getSnapshot?.()?.archivedSessionIds ?? []);
+					: archivedSessionIdsAt();
 				const beforeView = captureDeleteViewState(ctx.sessions, candidateIds);
 				const result = await registry.deleteArchivedSessions(target);
 				if (!result.ok) throw new Error(result.error.message);
 				clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, [
 					...result.value.deletedSessionIds,
 					...result.value.skippedSessionIds,
-				]);
+				], {
+					archivedSessionIds: archivedSessionIdsAt(),
+				});
 				// 宿主批量删除返回后立即交付结果让弹窗关闭复位，整库刷新后置到后台并通过回调补报刷新错误。
 				void refreshSessionList().then((refreshError) => {
 					options?.onRefreshError?.(refreshError);

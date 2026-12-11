@@ -1675,6 +1675,7 @@ test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的
 		let sectionInject;
 		const uiCalls = [];
 		const layoutCalls = [];
+		let refreshCalls = 0;
 		let byId = structuredClone(options.byId ?? {});
 		let archivedSessionIds = [...(options.archivedSessionIds ?? [])];
 		let retainMainView = new Set(options.retainMainView ?? []);
@@ -1683,7 +1684,10 @@ test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的
 				startSession: (...args) => { uiCalls.push({ method: "startSession", args }); },
 			}
 			: {
-				clearMain: (...args) => { uiCalls.push({ method: "clearMain", args }); },
+				clearMain: (...args) => {
+					uiCalls.push({ method: "clearMain", args });
+					if (options.clearMainThrows) throw new Error("clearMain boom");
+				},
 				startSession: (...args) => { uiCalls.push({ method: "startSession", args }); },
 			};
 		const layout = {
@@ -1706,9 +1710,27 @@ test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的
 					skippedSessionIds: [],
 					failures: [],
 				};
-				for (const id of [...result.deletedSessionIds, ...result.skippedSessionIds]) {
-					delete byId[id];
-					archivedSessionIds = archivedSessionIds.filter((value) => value !== id);
+				if (options.onBatchRpc) options.onBatchRpc({ target, result, byId, archivedSessionIds, retainMainView });
+				else {
+					for (const id of [...result.deletedSessionIds, ...result.skippedSessionIds]) {
+						delete byId[id];
+						archivedSessionIds = archivedSessionIds.filter((value) => value !== id);
+					}
+				}
+				return { ok: true, value: result };
+			},
+			cleanOrphanSubagents: async (target) => {
+				const result = options.orphanResult ?? {
+					cleanedSessionIds: [],
+					skippedSessionIds: [],
+					failures: [],
+				};
+				if (options.onOrphanRpc) options.onOrphanRpc({ target, result, byId, archivedSessionIds, retainMainView });
+				else {
+					for (const id of result.cleanedSessionIds) {
+						delete byId[id];
+						archivedSessionIds = archivedSessionIds.filter((value) => value !== id);
+					}
 				}
 				return { ok: true, value: result };
 			},
@@ -1718,7 +1740,7 @@ test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的
 			sessions: {
 				list: { getSnapshot: () => ({ byId, state: "idle", error: null }), subscribe: () => () => {} },
 				retainInfo: (id) => ({ retainedBy: { mainView: retainMainView.has(id) ? 1 : 0 } }),
-				refresh: async () => ({ ok: true }),
+				refresh: async () => { refreshCalls += 1; return { ok: true }; },
 			},
 			locale: { register: () => {}, bind: () => (k) => k },
 			slots: {
@@ -1742,6 +1764,7 @@ test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的
 			props: sectionInject(),
 			uiCalls,
 			layoutCalls,
+			getRefreshCalls: () => refreshCalls,
 		};
 	};
 
@@ -1861,5 +1884,61 @@ test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的
 		await h.props.deleteSession("s1");
 		assert.deepEqual(h.uiCalls, [{ method: "startSession", args: [] }]);
 		assert.deepEqual(h.layoutCalls, []);
+	}
+
+	// 7. clearMain 抛错不得把已删除成功误报为失败，也不得跳过 refreshSessionList
+	{
+		const h = await setupDeleteHarness({
+			byId: { s1: { id: "s1", retainedBy: { mainView: 1 } } },
+			retainMainView: ["s1"],
+			clearMainThrows: true,
+		});
+		await h.props.deleteSession("s1");
+		assert.deepEqual(h.uiCalls, [
+			{ method: "clearMain", args: [] },
+			{ method: "startSession", args: [] },
+		]);
+		assert.equal(h.getRefreshCalls(), 1);
+	}
+
+	// 8. cleanOrphanSubagents 仅在 cleanedSessionIds 命中当前会话时复位主视图，skippedSessionIds 绝不误清
+	{
+		const h = await setupDeleteHarness({
+			byId: { orphan1: { id: "orphan1", origin: "subagent", parentId: "missing", retainedBy: { mainView: 1 } } },
+			retainMainView: ["orphan1"],
+			orphanResult: { cleanedSessionIds: ["orphan1"], skippedSessionIds: [], failures: [] },
+		});
+		await h.props.cleanOrphanSubagents({});
+		assert.deepEqual(h.uiCalls, [{ method: "clearMain", args: [] }]);
+	}
+	{
+		const h = await setupDeleteHarness({
+			byId: { activeSub: { id: "activeSub", origin: "subagent", parentId: "aliveParent", retainedBy: { mainView: 1 } } },
+			retainMainView: ["activeSub"],
+			orphanResult: { cleanedSessionIds: [], skippedSessionIds: ["activeSub"], failures: [] },
+		});
+		await h.props.cleanOrphanSubagents({ sessionIds: ["activeSub"] });
+		assert.deepEqual(h.uiCalls, []);
+	}
+
+	// 9. 批删归档会话期间切到不在 byId 中的另一已归档会话，不得误清新会话
+	{
+		const h = await setupDeleteHarness({
+			byId: {},
+			archivedSessionIds: ["sArch1", "sArch2"],
+			retainMainView: ["sArch1"],
+			batchResult: {
+				requestedSessionIds: ["sArch1"],
+				deletedSessionIds: ["sArch1"],
+				skippedSessionIds: [],
+				failures: [],
+			},
+			onBatchRpc: ({ retainMainView }) => {
+				retainMainView.delete("sArch1");
+				retainMainView.add("sArch2");
+			},
+		});
+		await h.props.deleteArchivedSessions({ scope: "sessions", sessionIds: ["sArch1"] });
+		assert.deepEqual(h.uiCalls, []);
 	}
 });

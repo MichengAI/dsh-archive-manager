@@ -15,8 +15,15 @@ export interface NavigationSource {
 }
 export interface DeleteViewSnapshot {
   viewedBeforeId: string | undefined;
+  viewedInListBefore?: boolean;
   affectedTargets: ReadonlySet<string>;
 }
+export interface ClearDeletedViewOptions {
+  warn?: (...args: unknown[]) => void;
+  archivedSessionIds?: readonly string[];
+}
+const defaultWarn = (...args: unknown[]) => console.warn(...args);
+const warnedClearMainFallback = new WeakSet<(...args: unknown[]) => void>();
 interface NavigationOptions {
   onOpened?: () => void;
   beginNavigation?: () => void;
@@ -100,18 +107,20 @@ export function captureDeleteViewState(sessions: SessionNavigationSource, candid
       cursor = summary.parentId;
     }
   }
-  return { viewedBeforeId, affectedTargets };
+  const viewedInListBefore = viewedBeforeId !== undefined && listBefore?.byId?.[viewedBeforeId] !== undefined;
+  return { viewedBeforeId, viewedInListBefore, affectedTargets };
 }
 
 /**
  * 若删除结果包含当前正在查看的会话（或级联覆盖的子代理祖先），在确认用户未中途切走后清空主视图。
- * 优先调用 clearMain 回到新会话首页；旧/未来宿主缺失该方法时回退公开的无参 startSession()。
+ * 优先调用 clearMain 回到新会话首页；旧/未来宿主缺失该方法或抛错时回退公开的无参 startSession()。
  */
 export function clearDeletedSessionView(
   navigation: NavigationSource | undefined,
   sessions: SessionNavigationSource,
   snapshot: DeleteViewSnapshot,
   deletedIds: readonly string[],
+  options: ClearDeletedViewOptions = {},
 ) {
   if (deletedIds.length === 0) return false;
   const listAfter = sessions.list?.getSnapshot?.();
@@ -130,14 +139,44 @@ export function clearDeletedSessionView(
     ) {
       return false;
     }
+    const switchedArchived = options.archivedSessionIds?.some(
+      (id) => id !== snapshot.viewedBeforeId && !deletedSet.has(id) && sessionIsCurrent(listAfter, id, sessions),
+    );
+    if (switchedArchived) return false;
+    if (
+      snapshot.viewedInListBefore === false &&
+      snapshot.viewedBeforeId !== undefined &&
+      !sessionIsCurrent(listAfter, snapshot.viewedBeforeId, sessions)
+    ) {
+      return false;
+    }
   }
+  const warn = options.warn ?? defaultWarn;
+  const tryStartSession = () => {
+    if (typeof navigation?.startSession !== "function") return false;
+    try {
+      navigation.startSession();
+      return true;
+    } catch (error) {
+      warn("archive-manager: 回退新建会话失败。", error);
+      return false;
+    }
+  };
   if (typeof navigation?.clearMain === "function") {
-    navigation.clearMain();
-    return true;
+    try {
+      navigation.clearMain();
+      return true;
+    } catch (error) {
+      warn("archive-manager: 宿主清空主视图失败。", error);
+      return tryStartSession();
+    }
   }
   if (typeof navigation?.startSession === "function") {
-    navigation.startSession();
-    return true;
+    if (!warnedClearMainFallback.has(warn)) {
+      warnedClearMainFallback.add(warn);
+      warn("archive-manager: 宿主未提供 clearMain，已回退无参 startSession()。");
+    }
+    return tryStartSession();
   }
   return false;
 }
