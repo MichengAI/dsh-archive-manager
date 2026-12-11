@@ -411,6 +411,7 @@ test("clearDeletedSessionView 容忍 clearMain 异常、降级 startSession 仅�
     const before = captureDeleteViewState(sessions, ["sArchOther1", "sArchOther2"]);
     assert.equal(before.viewedBeforeId, "s1");
     assert.equal(before.viewedInListBefore, true);
+    assert.deepEqual([...before.affectedTargets], ["s1"]);
     assert.deepEqual(retainLookups, []);
   }
 });
