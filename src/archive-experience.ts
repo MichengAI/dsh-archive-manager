@@ -90,13 +90,13 @@ export function sessionIsCurrent(list: SessionList | undefined, id: string | und
 
 /**
  * 在删除请求发出前记录当前正在查看的会话，以及会随母会话级联删除的子代理祖先链。
- * 已归档会话可能不在 list.byId 中，因此需结合 candidateIds 与 retainInfo 判定。
+ * 优先直接读取 list.byId 的当前会话，仅在未命中时按 candidateIds 结合 retainInfo 识别未投影归档会话。
  */
 export function captureDeleteViewState(sessions: SessionNavigationSource, candidateIds: readonly string[] = []): DeleteViewSnapshot {
   const listBefore = sessions.list?.getSnapshot?.();
   const viewedBeforeId =
-    candidateIds.find((id) => sessionIsCurrent(listBefore, id, sessions)) ??
-    currentSessionId(listBefore);
+    currentSessionId(listBefore) ??
+    candidateIds.find((id) => sessionIsCurrent(listBefore, id, sessions));
   const affectedTargets = new Set<string>();
   if (viewedBeforeId !== undefined && viewedBeforeId !== "") {
     let cursor: string | undefined = viewedBeforeId;
@@ -139,10 +139,7 @@ export function clearDeletedSessionView(
     ) {
       return false;
     }
-    const switchedArchived = options.archivedSessionIds?.some(
-      (id) => id !== snapshot.viewedBeforeId && !deletedSet.has(id) && sessionIsCurrent(listAfter, id, sessions),
-    );
-    if (switchedArchived) return false;
+    // 兜底：若未来宿主在删除时主动释放 mainView 引用，则已不在主视图的未投影归档会话不应误清（当前支持版本不释放）。
     if (
       snapshot.viewedInListBefore === false &&
       snapshot.viewedBeforeId !== undefined &&
@@ -150,6 +147,14 @@ export function clearDeletedSessionView(
     ) {
       return false;
     }
+    // 仅当快照未标明原会话不在列表且其已不再保留于主视图时，才扫描归档 ID 排查是否切到了未投影归档会话，避免无谓调用 retainInfo。
+    const switchedArchived =
+      snapshot.viewedInListBefore !== false &&
+      (snapshot.viewedBeforeId === undefined || !sessionIsCurrent(listAfter, snapshot.viewedBeforeId, sessions)) &&
+      options.archivedSessionIds?.some(
+        (id) => id !== snapshot.viewedBeforeId && !deletedSet.has(id) && sessionIsCurrent(listAfter, id, sessions),
+      );
+    if (switchedArchived) return false;
   }
   const warn = options.warn ?? defaultWarn;
   const tryStartSession = () => {

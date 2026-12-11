@@ -1941,4 +1941,20 @@ test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的
 		await h.props.deleteArchivedSessions({ scope: "sessions", sessionIds: ["sArch1"] });
 		assert.deepEqual(h.uiCalls, []);
 	}
+
+	// 10. P3-a: 删除 byId 中的当前未归档会话 s1 期间切到不在 byId 中的已归档会话 sArch，不得误清
+	{
+		const h = await setupDeleteHarness({
+			byId: { s1: { id: "s1", retainedBy: { mainView: 1 } } },
+			archivedSessionIds: ["sArch"],
+			retainMainView: ["s1"],
+			onSingleRpc: ({ sessionId, byId, retainMainView }) => {
+				delete byId[sessionId];
+				retainMainView.delete("s1");
+				retainMainView.add("sArch");
+			},
+		});
+		await h.props.deleteSession("s1");
+		assert.deepEqual(h.uiCalls, []);
+	}
 });

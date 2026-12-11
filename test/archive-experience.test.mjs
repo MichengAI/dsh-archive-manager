@@ -318,24 +318,99 @@ test("clearDeletedSessionView 容忍 clearMain 异常、降级 startSession 仅�
     assert.equal(warnings.length, 1);
   }
 
-  // 3. 删除前正查看不在 byId 的已归档会话 sArch1，RPC 期间用户切到不在 byId 的另一已归档会话 sArch2，不得误清
+  // 3. 删除前正查看不在 byId 的已归档会话 sArch1，RPC 期间用户切到不在 byId 的另一已归档会话 sArch2，不得误清且不扫描其余归档 ID
   {
     let activeId = "sArch1";
     const calls = [];
+    const retainLookups = [];
     const sessions = {
       list: { getSnapshot: () => ({ byId: {} }) },
-      retainInfo: (id) => ({ retainedBy: { mainView: id === activeId ? 1 : 0 } }),
+      retainInfo: (id) => {
+        retainLookups.push(id);
+        return { retainedBy: { mainView: id === activeId ? 1 : 0 } };
+      },
     };
     const before = captureDeleteViewState(sessions, ["sArch1", "sOther"]);
+    retainLookups.length = 0;
     activeId = "sArch2";
     const cleared = clearDeletedSessionView(
       { clearMain() { calls.push("clearMain"); } },
       sessions,
       before,
       ["sArch1"],
-      { archivedSessionIds: ["sArch2"] },
+      { archivedSessionIds: ["sArchOther", "sArch2"] },
     );
     assert.equal(cleared, false);
     assert.deepEqual(calls, []);
+    assert.equal(retainLookups.includes("sArchOther"), false);
+  }
+
+  // 4. P3-a: 删除前正在查看 byId 内的 s1，RPC 期间切到不在 byId 内的已归档会话 sArch，不得误清（仅靠 switchedArchived 拦截）
+  {
+    let activeId = "s1";
+    const byId = { s1: { id: "s1", retainedBy: { mainView: 1 } } };
+    const calls = [];
+    const sessions = {
+      list: { getSnapshot: () => ({ byId }) },
+      retainInfo: (id) => ({ retainedBy: { mainView: id === activeId ? 1 : 0 } }),
+    };
+    const before = captureDeleteViewState(sessions, ["s1"]);
+    delete byId.s1;
+    activeId = "sArch";
+    const cleared = clearDeletedSessionView(
+      { clearMain() { calls.push("clearMain"); } },
+      sessions,
+      before,
+      ["s1"],
+      { archivedSessionIds: ["sArch"] },
+    );
+    assert.equal(cleared, false);
+    assert.deepEqual(calls, []);
+  }
+
+  // 5. P3-c: 级联删除父会话时若当前仍停在 byId 内的子代理 c2，不扫描无关归档会话的 retainInfo
+  {
+    const byId = {
+      p1: { id: "p1", retainedBy: { mainView: 0 } },
+      c2: { id: "c2", origin: "subagent", parentId: "p1", retainedBy: { mainView: 1 } },
+    };
+    const calls = [];
+    const retainLookups = [];
+    const sessions = {
+      list: { getSnapshot: () => ({ byId }) },
+      retainInfo: (id) => {
+        retainLookups.push(id);
+        return { retainedBy: { mainView: id === "c2" ? 1 : 0 } };
+      },
+    };
+    const before = captureDeleteViewState(sessions, ["p1"]);
+    retainLookups.length = 0;
+    delete byId.p1;
+    const cleared = clearDeletedSessionView(
+      { clearMain() { calls.push("clearMain"); } },
+      sessions,
+      before,
+      ["p1"],
+      { archivedSessionIds: ["sArchOther"] },
+    );
+    assert.equal(cleared, true);
+    assert.deepEqual(calls, ["clearMain"]);
+    assert.equal(retainLookups.includes("sArchOther"), false);
+  }
+
+  // 6. captureDeleteViewState 在 byId 已命中当前会话时直接短路，不扫描无关候选会话的 retainInfo
+  {
+    const retainLookups = [];
+    const sessions = {
+      list: { getSnapshot: () => ({ byId: { s1: { id: "s1", retainedBy: { mainView: 1 } } } }) },
+      retainInfo: (id) => {
+        retainLookups.push(id);
+        return { retainedBy: { mainView: id === "s1" ? 1 : 0 } };
+      },
+    };
+    const before = captureDeleteViewState(sessions, ["sArchOther1", "sArchOther2"]);
+    assert.equal(before.viewedBeforeId, "s1");
+    assert.equal(before.viewedInListBefore, true);
+    assert.deepEqual(retainLookups, []);
   }
 });
