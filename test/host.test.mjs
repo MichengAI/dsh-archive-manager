@@ -2120,3 +2120,29 @@ test("批量正文检索以最多 4 路并发读取且不退化为串行", async
 	assert.ok(maxInFlight > 1 && maxInFlight <= 4, `expected 2..4 concurrent reads, got ${maxInFlight}`);
 	assert.equal(maxInFlight, 4);
 });
+
+test("deleteSession and unknown archived cleanup remove sessionId from pinnedSessionIds", async () => {
+	const env = buildRoot({
+		headers: [header(s1, cwdA), header(s2, cwdA)],
+		workspaces: { [A]: workspace("D:\\proj-a", [s1, s2, sUnknown]) },
+		archived: [sUnknown],
+	});
+	env.global.pinnedSessionIds = [s1, sUnknown, s2];
+	const registry = await mountWorkspaceRegistry(env);
+
+	await registry.deleteSession(s1);
+	assert.deepEqual(env.global.pinnedSessionIds, [sUnknown, s2], "删除未归档置顶会话时必须移除 pinnedSessionIds");
+
+	await registry.deleteArchivedSessions({ scope: "all" });
+	assert.deepEqual(env.global.archivedSessionIds, []);
+	assert.deepEqual(env.global.pinnedSessionIds, [s2], "清理未知已归档会话时也必须移除残留的 pinnedSessionIds");
+
+	const legacy = buildRoot({
+		headers: [header(s2, cwdA)],
+		workspaces: { [A]: workspace("D:\\proj-a", [s2]) },
+	});
+	delete legacy.global.pinnedSessionIds;
+	const legacyRegistry = await mountWorkspaceRegistry(legacy);
+	assert.deepEqual(await legacyRegistry.deleteSession(s2), { deleted: true });
+	assert.equal("pinnedSessionIds" in legacy.global, false, "旧状态缺少 pinnedSessionIds 时不得破坏兼容");
+});

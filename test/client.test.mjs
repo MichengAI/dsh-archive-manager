@@ -1669,3 +1669,197 @@ test("DOM 兜底工作区右键菜单注入：旧宿主保留 [copy, explorer, a
 	assert.equal(native.remainingInjected, 0);
 	assert.equal(native.allDisconnected, true);
 });
+
+test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的会话（含已归档/子代理祖先）时复位主视图", async () => {
+	const setupDeleteHarness = async (options = {}) => {
+		let sectionInject;
+		const uiCalls = [];
+		const layoutCalls = [];
+		let byId = structuredClone(options.byId ?? {});
+		let archivedSessionIds = [...(options.archivedSessionIds ?? [])];
+		let retainMainView = new Set(options.retainMainView ?? []);
+		const uiWorkspace = options.noClearMain
+			? {
+				startSession: (...args) => { uiCalls.push({ method: "startSession", args }); },
+			}
+			: {
+				clearMain: (...args) => { uiCalls.push({ method: "clearMain", args }); },
+				startSession: (...args) => { uiCalls.push({ method: "startSession", args }); },
+			};
+		const layout = {
+			selectPanel: (...args) => { layoutCalls.push({ method: "selectPanel", args }); },
+		};
+		const fakeRegistry = {
+			deleteSession: async (sessionId) => {
+				if (options.failSingle) return { ok: false, error: { message: "delete failed" } };
+				if (options.onSingleRpc) options.onSingleRpc({ sessionId, byId, archivedSessionIds, retainMainView });
+				else {
+					delete byId[sessionId];
+					archivedSessionIds = archivedSessionIds.filter((id) => id !== sessionId);
+				}
+				return { ok: true, value: { deleted: true, sessionId } };
+			},
+			deleteArchivedSessions: async (target) => {
+				const result = options.batchResult ?? {
+					requestedSessionIds: target.scope === "sessions" ? target.sessionIds : [...archivedSessionIds],
+					deletedSessionIds: target.scope === "sessions" ? target.sessionIds : [...archivedSessionIds],
+					skippedSessionIds: [],
+					failures: [],
+				};
+				for (const id of [...result.deletedSessionIds, ...result.skippedSessionIds]) {
+					delete byId[id];
+					archivedSessionIds = archivedSessionIds.filter((value) => value !== id);
+				}
+				return { ok: true, value: result };
+			},
+		};
+		const fakeContext = {
+			workspaces: { list: { getSnapshot: () => ({ items: [], archivedSessionIds }), subscribe: () => () => {} } },
+			sessions: {
+				list: { getSnapshot: () => ({ byId, state: "idle", error: null }), subscribe: () => () => {} },
+				retainInfo: (id) => ({ retainedBy: { mainView: retainMainView.has(id) ? 1 : 0 } }),
+				refresh: async () => ({ ok: true }),
+			},
+			locale: { register: () => {}, bind: () => (k) => k },
+			slots: {
+				inject: (_, eff) => { eff?.(); return () => {}; },
+				register: (spec) => {
+					if (spec.name === "settings.section" && spec.id === "archive-manager") sectionInject = spec.inject;
+					return () => {};
+				},
+				entries: () => [],
+			},
+			effect: (fn) => fn(),
+			get: (name) => {
+				if (name === "remote.workspaceRegistry") return fakeRegistry;
+				if (name === "uiWorkspace") return uiWorkspace;
+				if (name === "layout") return layout;
+				return undefined;
+			},
+		};
+		await bundle.apply(fakeContext);
+		return {
+			props: sectionInject(),
+			uiCalls,
+			layoutCalls,
+		};
+	};
+
+	// 1. 删除当前打开的未归档会话（RPC 后 byId 已被 api-session/removed 删除，但 retainInfo.mainView 仍为 1）
+	{
+		const h = await setupDeleteHarness({
+			byId: { s1: { id: "s1", retainedBy: { mainView: 1 } }, s2: { id: "s2", retainedBy: { mainView: 0 } } },
+			retainMainView: ["s1"],
+		});
+		await h.props.deleteSession("s1");
+		assert.deepEqual(h.uiCalls, [{ method: "clearMain", args: [] }]);
+		assert.deepEqual(h.layoutCalls, []);
+	}
+
+	// 2. 删除非当前会话或删除失败，不得清空当前主视图
+	{
+		const h = await setupDeleteHarness({
+			byId: { s1: { id: "s1", retainedBy: { mainView: 1 } }, s2: { id: "s2", retainedBy: { mainView: 0 } } },
+			retainMainView: ["s1"],
+		});
+		await h.props.deleteSession("s2");
+		assert.deepEqual(h.uiCalls, []);
+	}
+	{
+		const h = await setupDeleteHarness({
+			byId: { s1: { id: "s1", retainedBy: { mainView: 1 } } },
+			retainMainView: ["s1"],
+			failSingle: true,
+		});
+		await assert.rejects(() => h.props.deleteSession("s1"), /delete failed/);
+		assert.deepEqual(h.uiCalls, []);
+	}
+
+	// 3. 删除正在查看的已归档会话（可能不在 list.byId 中，仅凭 retainInfo 识别），单条与批量均须清主视图
+	{
+		const h = await setupDeleteHarness({
+			byId: {},
+			archivedSessionIds: ["sArch"],
+			retainMainView: ["sArch"],
+		});
+		await h.props.deleteSession("sArch");
+		assert.deepEqual(h.uiCalls, [{ method: "clearMain", args: [] }]);
+	}
+	{
+		const h = await setupDeleteHarness({
+			byId: {},
+			archivedSessionIds: ["sArch", "sOther"],
+			retainMainView: ["sArch"],
+			batchResult: {
+				requestedSessionIds: ["sArch"],
+				deletedSessionIds: [],
+				skippedSessionIds: ["sArch"],
+				failures: [],
+			},
+		});
+		await h.props.deleteArchivedSessions({ scope: "all" });
+		assert.deepEqual(h.uiCalls, [{ method: "clearMain", args: [] }]);
+	}
+	{
+		const h = await setupDeleteHarness({
+			byId: {},
+			archivedSessionIds: ["sArch", "sOther"],
+			retainMainView: ["sArch"],
+		});
+		await h.props.deleteArchivedSessions({ scope: "sessions", sessionIds: ["sOther"] });
+		assert.deepEqual(h.uiCalls, []);
+	}
+
+	// 4. 级联删除父会话时若当前正停在 subagent 后代，清主视图；若停在用户 fork 则不清
+	{
+		const h = await setupDeleteHarness({
+			byId: {
+				p1: { id: "p1", retainedBy: { mainView: 0 } },
+				c1: { id: "c1", origin: "subagent", parentId: "p1", retainedBy: { mainView: 0 } },
+				c2: { id: "c2", origin: "subagent", parentId: "c1", retainedBy: { mainView: 1 } },
+			},
+			retainMainView: ["c2"],
+		});
+		await h.props.deleteSession("p1");
+		assert.deepEqual(h.uiCalls, [{ method: "clearMain", args: [] }]);
+	}
+	{
+		const h = await setupDeleteHarness({
+			byId: {
+				p1: { id: "p1", retainedBy: { mainView: 0 } },
+				f1: { id: "f1", origin: "user", parentId: "p1", retainedBy: { mainView: 1 } },
+			},
+			retainMainView: ["f1"],
+		});
+		await h.props.deleteSession("p1");
+		assert.deepEqual(h.uiCalls, []);
+	}
+
+	// 5. RPC 途中用户切到了别的会话，不得误清空新会话
+	{
+		const h = await setupDeleteHarness({
+			byId: { s1: { id: "s1", retainedBy: { mainView: 1 } }, s2: { id: "s2", retainedBy: { mainView: 0 } } },
+			retainMainView: ["s1"],
+			onSingleRpc: ({ sessionId, byId, retainMainView }) => {
+				delete byId[sessionId];
+				retainMainView.delete("s1");
+				retainMainView.add("s2");
+				byId.s2.retainedBy.mainView = 1;
+			},
+		});
+		await h.props.deleteSession("s1");
+		assert.deepEqual(h.uiCalls, []);
+	}
+
+	// 6. 无 clearMain 的兜底路径：调用公开无参 startSession()，绝不误用 layout.selectPanel(null)
+	{
+		const h = await setupDeleteHarness({
+			byId: { s1: { id: "s1", retainedBy: { mainView: 1 } } },
+			retainMainView: ["s1"],
+			noClearMain: true,
+		});
+		await h.props.deleteSession("s1");
+		assert.deepEqual(h.uiCalls, [{ method: "startSession", args: [] }]);
+		assert.deepEqual(h.layoutCalls, []);
+	}
+});

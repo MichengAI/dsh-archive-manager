@@ -941,21 +941,30 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			};
 		});
 	}
+	/** 从全局状态中移除已删除会话的归档与置顶标记；兼容缺少 pinnedSessionIds 的旧状态。 */
+	private async removeSessionMarkers(sessionId: string) {
+		const state = this.requireState();
+		const hasArchived = state.archivedSessionIds.includes(sessionId);
+		const hasPinned = Array.isArray(state.pinnedSessionIds) && state.pinnedSessionIds.includes(sessionId);
+		if (!hasArchived && !hasPinned) return;
+		await this.setState({
+			...state,
+			archivedSessionIds: hasArchived
+				? state.archivedSessionIds.filter((id) => id !== sessionId)
+				: state.archivedSessionIds,
+			...(hasPinned
+				? { pinnedSessionIds: state.pinnedSessionIds.filter((id) => id !== sessionId) }
+				: {}),
+		});
+	}
+
 	/** 删除未知会话遗留的投影行、spill、工作区记账和归档标记。 */
 	async cleanupUnknownArchivedSession(sessionId: string) {
 		const projCache = this.ctx.get("sessionProjectionCache");
 		if (projCache !== void 0) await projCache.requireTable().delete(sessionId);
 		await this.cleanSpill(sessionId);
 		await this.removeFromWorkspaceAccounts(sessionId);
-		const state = this.requireState();
-		if (state.archivedSessionIds.includes(sessionId)) {
-			await this.setState({
-				...state,
-				archivedSessionIds: state.archivedSessionIds.filter(
-					(id) => id !== sessionId,
-				),
-			});
-		}
+		await this.removeSessionMarkers(sessionId);
 	}
 	/** 以归档集合顺序解析批量目标，避免依赖浏览器尚未加载完整的摘要投影。 */
 	archivedSessionIdsForTarget(input: unknown) {
@@ -1034,15 +1043,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		await this.removeTranscriptDirectory(sessionId);
 		// 只有物理工件删除成功后才能提交记账清理；否则批量目标会因归档标记
 		// 或工作区记账提前消失而无法重试。
-		const state = this.requireState();
-		if (state.archivedSessionIds.includes(sessionId)) {
-			await this.setState({
-				...state,
-				archivedSessionIds: state.archivedSessionIds.filter(
-					(id) => id !== sessionId,
-				),
-			});
-		}
+		await this.removeSessionMarkers(sessionId);
 		await this.removeFromWorkspaceAccounts(sessionId);
 		// 物理删除已成功：此时再清父类索引。后续记账失败时保留索引，便于重试。
 		this.forgetIndexedSession(sessionId);

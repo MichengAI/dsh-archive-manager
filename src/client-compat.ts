@@ -40,7 +40,7 @@ interface Sessions extends SessionNavigationSource {
   using?(id: string, options: { source: string }, action: (reference: { binding: { session: SessionBinding } }) => Promise<void>): Promise<void>;
   fork(input: { sessionId: string; increaseTitle: boolean }): Promise<string>;
 }
-interface UiWorkspace extends NavigationSource { startSession(id: string): unknown; forkSession?(id: string): Promise<unknown> }
+interface UiWorkspace extends NavigationSource { startSession(id?: string): unknown; clearMain?(): void; forkSession?(id: string): Promise<unknown> }
 export interface ContextMenuEntry {
   id: string;
   label: string;

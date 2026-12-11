@@ -20,6 +20,8 @@ export interface SessionSummary {
   id: string;
   title?: string;
   cwd?: string;
+  origin?: string;
+  parentId?: string;
   updatedAt?: string | number;
   createdAt?: string | number;
   retainedBy?: { mainView?: number };

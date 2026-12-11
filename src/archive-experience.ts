@@ -1,5 +1,5 @@
 import { errorMessage } from "./contracts.js";
-import type { ArchiveState, SessionList, Snapshot, Translate } from "./contracts.js";
+import type { ArchiveState, SessionList, SessionSummary, Snapshot, Translate } from "./contracts.js";
 
 interface RetainInfo { retainedBy?: { mainView?: number } }
 export interface SessionNavigationSource {
@@ -10,6 +10,12 @@ export interface SessionNavigationSource {
 export interface NavigationSource {
   clearArchivedCurrent?: (...args: unknown[]) => unknown;
   openSession?(id: string): unknown;
+  clearMain?(...args: unknown[]): unknown;
+  startSession?(id?: string): unknown;
+}
+export interface DeleteViewSnapshot {
+  viewedBeforeId: string | undefined;
+  affectedTargets: ReadonlySet<string>;
 }
 interface NavigationOptions {
   onOpened?: () => void;
@@ -72,6 +78,67 @@ export function sessionIsCurrent(list: SessionList | undefined, id: string | und
   if (id === undefined || id === "") return false;
   if ((list?.byId?.[id]?.retainedBy?.mainView ?? 0) > 0) return true;
   if ((retainInfoSnapshot(sessions, id)?.retainedBy?.mainView ?? 0) > 0) return true;
+  return false;
+}
+
+/**
+ * 在删除请求发出前记录当前正在查看的会话，以及会随母会话级联删除的子代理祖先链。
+ * 已归档会话可能不在 list.byId 中，因此需结合 candidateIds 与 retainInfo 判定。
+ */
+export function captureDeleteViewState(sessions: SessionNavigationSource, candidateIds: readonly string[] = []): DeleteViewSnapshot {
+  const listBefore = sessions.list?.getSnapshot?.();
+  const viewedBeforeId =
+    candidateIds.find((id) => sessionIsCurrent(listBefore, id, sessions)) ??
+    currentSessionId(listBefore);
+  const affectedTargets = new Set<string>();
+  if (viewedBeforeId !== undefined && viewedBeforeId !== "") {
+    let cursor: string | undefined = viewedBeforeId;
+    while (cursor !== undefined && cursor !== "" && !affectedTargets.has(cursor)) {
+      affectedTargets.add(cursor);
+      const summary: SessionSummary | undefined = listBefore?.byId?.[cursor];
+      if (summary?.origin !== "subagent" || typeof summary.parentId !== "string" || summary.parentId === "") break;
+      cursor = summary.parentId;
+    }
+  }
+  return { viewedBeforeId, affectedTargets };
+}
+
+/**
+ * 若删除结果包含当前正在查看的会话（或级联覆盖的子代理祖先），在确认用户未中途切走后清空主视图。
+ * 优先调用 clearMain 回到新会话首页；旧/未来宿主缺失该方法时回退公开的无参 startSession()。
+ */
+export function clearDeletedSessionView(
+  navigation: NavigationSource | undefined,
+  sessions: SessionNavigationSource,
+  snapshot: DeleteViewSnapshot,
+  deletedIds: readonly string[],
+) {
+  if (deletedIds.length === 0) return false;
+  const listAfter = sessions.list?.getSnapshot?.();
+  const hitAfter = deletedIds.some((id) => sessionIsCurrent(listAfter, id, sessions));
+  const hitBefore =
+    snapshot.viewedBeforeId !== undefined &&
+    deletedIds.some((id) => snapshot.affectedTargets.has(id));
+  if (!hitAfter && !hitBefore) return false;
+  if (!hitAfter) {
+    const deletedSet = new Set(deletedIds);
+    const currentAfter = currentSessionId(listAfter);
+    if (
+      currentAfter !== undefined &&
+      currentAfter !== snapshot.viewedBeforeId &&
+      !deletedSet.has(currentAfter)
+    ) {
+      return false;
+    }
+  }
+  if (typeof navigation?.clearMain === "function") {
+    navigation.clearMain();
+    return true;
+  }
+  if (typeof navigation?.startSession === "function") {
+    navigation.startSession();
+    return true;
+  }
   return false;
 }
 

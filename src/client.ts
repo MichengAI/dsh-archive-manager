@@ -11,7 +11,7 @@ import { copySessionText, discoveryInvocations, matchesUpdatedRange, validUpdate
 import { cacheRebuildInvocations } from "./cache-rebuild-contract.js";
 import { createCacheRebuildController } from "./cache-rebuild-client.js";
 import type { CacheRepairState } from "./cache-rebuild-client.js";
-import { allowArchivedNavigation, openArchivedConversation, formatArchiveNavigationError, ArchiveNavigationError, currentSessionId } from "./archive-experience.js";
+import { allowArchivedNavigation, openArchivedConversation, formatArchiveNavigationError, ArchiveNavigationError, currentSessionId, captureDeleteViewState, clearDeletedSessionView } from "./archive-experience.js";
 import { setupSidebarEntry, ArchiveBundleConfigCard, ArchiveBundleConfigCardWrapper } from "./sidebar-entry.js";
 import type { FavoriteStarMode } from "./plugin-settings.js";
 import { resolveApiUrl } from "./api-base.js";
@@ -4033,8 +4033,10 @@ export function startArchiveClient(require: HostRequire) {
 				deleteOne: async (id) => {
 					const registry = ctx.get("remote.workspaceRegistry");
 					if (!registry) throw new Error(ctx.locale.bind(NS)("service.unavailable"));
+					const beforeView = captureDeleteViewState(ctx.sessions, [id]);
 					const result = await registry.deleteSession(id);
 					if (!result.ok) throw new Error(result.error.message);
+					clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, [id]);
 				},
 				getFavorites: favoriteSessions, refresh: () => ctx.sessions.refresh?.(), currentSessionId
 			});
@@ -4045,8 +4047,10 @@ export function startArchiveClient(require: HostRequire) {
 			const deleteSession = async (sessionId: string) => {
 				const registry = ctx.get("remote.workspaceRegistry");
 				if (registry === void 0) throw new Error("archive-manager remote service is unavailable");
+				const beforeView = captureDeleteViewState(ctx.sessions, [sessionId]);
 				const result = await registry.deleteSession(sessionId);
 				if (!result.ok) throw new Error(result.error.message);
+				clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, [sessionId]);
 				// 删除已在宿主侧落盘并推送移除事件，全量列表刷新放到后台执行，不阻断确认弹窗关闭。
 				void refreshSessionList();
 			};
@@ -4068,8 +4072,16 @@ export function startArchiveClient(require: HostRequire) {
 			const deleteArchivedSessions = async (target: BatchTarget, options?: { onRefreshError?: (refreshError: string | null) => void }) => {
 				const registry = ctx.get("remote.workspaceRegistry");
 				if (registry === void 0) throw new Error("archive-manager remote service is unavailable");
+				const candidateIds = target.scope === "sessions"
+					? target.sessionIds
+					: (ctx.workspaces.list?.getSnapshot?.()?.archivedSessionIds ?? []);
+				const beforeView = captureDeleteViewState(ctx.sessions, candidateIds);
 				const result = await registry.deleteArchivedSessions(target);
 				if (!result.ok) throw new Error(result.error.message);
+				clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, [
+					...result.value.deletedSessionIds,
+					...result.value.skippedSessionIds,
+				]);
 				// 宿主批量删除返回后立即交付结果让弹窗关闭复位，整库刷新后置到后台并通过回调补报刷新错误。
 				void refreshSessionList().then((refreshError) => {
 					options?.onRefreshError?.(refreshError);
