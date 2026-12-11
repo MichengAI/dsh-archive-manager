@@ -1734,6 +1734,22 @@ test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的
 				}
 				return { ok: true, value: result };
 			},
+			cleanDeletedWorkspaces: async (target) => {
+				const result = options.deletedWorkspaceResult ?? {
+					cleanedCwds: [],
+					skippedCwds: [],
+					cleanedSessionIds: [],
+					failures: [],
+				};
+				if (options.onDeletedWorkspaceRpc) options.onDeletedWorkspaceRpc({ target, result, byId, archivedSessionIds, retainMainView });
+				else {
+					for (const id of result.cleanedSessionIds) {
+						delete byId[id];
+						archivedSessionIds = archivedSessionIds.filter((value) => value !== id);
+					}
+				}
+				return { ok: true, value: result };
+			},
 		};
 		const fakeContext = {
 			workspaces: { list: { getSnapshot: () => ({ items: [], archivedSessionIds }), subscribe: () => () => {} } },
@@ -1955,6 +1971,72 @@ test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的
 			},
 		});
 		await h.props.deleteSession("s1");
+		assert.deepEqual(h.uiCalls, []);
+	}
+
+	// 11. cleanDeletedWorkspaces 仅在 cleanedSessionIds 命中当前会话（含未投影归档会话）时复位主视图，空清理/被拦截时不误清
+	{
+		const h = await setupDeleteHarness({
+			byId: { sDetached: { id: "sDetached", retainedBy: { mainView: 1 } } },
+			retainMainView: ["sDetached"],
+			deletedWorkspaceResult: {
+				cleanedCwds: ["D:\\deleted-proj"],
+				skippedCwds: [],
+				cleanedSessionIds: ["sDetached"],
+				failures: [],
+			},
+		});
+		await h.props.cleanDeletedWorkspaces({ cwds: ["D:\\deleted-proj"] });
+		assert.deepEqual(h.uiCalls, [{ method: "clearMain", args: [] }]);
+	}
+	{
+		const h = await setupDeleteHarness({
+			byId: {},
+			archivedSessionIds: ["sDetachedArch"],
+			retainMainView: ["sDetachedArch"],
+			deletedWorkspaceResult: {
+				cleanedCwds: ["D:\\deleted-proj"],
+				skippedCwds: [],
+				cleanedSessionIds: ["sDetachedArch"],
+				failures: [],
+			},
+		});
+		await h.props.cleanDeletedWorkspaces({ cwds: ["D:\\deleted-proj"] });
+		assert.deepEqual(h.uiCalls, [{ method: "clearMain", args: [] }]);
+	}
+	{
+		const h = await setupDeleteHarness({
+			byId: { sBlocked: { id: "sBlocked", retainedBy: { mainView: 1 } } },
+			retainMainView: ["sBlocked"],
+			deletedWorkspaceResult: {
+				cleanedCwds: [],
+				skippedCwds: [],
+				cleanedSessionIds: [],
+				failures: [{ cwd: "D:\\deleted-busy", message: "active", code: "ACTIVE_SESSION", activeCount: 1 }],
+			},
+		});
+		await h.props.cleanDeletedWorkspaces({ cwds: ["D:\\deleted-busy"] });
+		assert.deepEqual(h.uiCalls, []);
+	}
+
+	// 12. cleanDeletedWorkspaces 清理期间用户切到另一会话，不得误清新会话
+	{
+		const h = await setupDeleteHarness({
+			byId: {},
+			archivedSessionIds: ["sOldArch", "sNewArch"],
+			retainMainView: ["sOldArch"],
+			deletedWorkspaceResult: {
+				cleanedCwds: ["D:\\deleted-proj"],
+				skippedCwds: [],
+				cleanedSessionIds: ["sOldArch"],
+				failures: [],
+			},
+			onDeletedWorkspaceRpc: ({ retainMainView }) => {
+				retainMainView.delete("sOldArch");
+				retainMainView.add("sNewArch");
+			},
+		});
+		await h.props.cleanDeletedWorkspaces({ cwds: ["D:\\deleted-proj"] });
 		assert.deepEqual(h.uiCalls, []);
 	}
 });

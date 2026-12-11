@@ -4167,7 +4167,12 @@ export function startArchiveClient(require: HostRequire) {
             };
             const diagnoseDeletedWorkspaces: RegistryCalls["diagnoseDeletedWorkspaces"] = () => registryCall("diagnoseDeletedWorkspaces");
             const cleanDeletedWorkspaces: RegistryCalls["cleanDeletedWorkspaces"] = async (input = {}) => {
+                const beforeView = captureDeleteViewState(ctx.sessions, archivedSessionIdsAt());
                 const res = await registryCall("cleanDeletedWorkspaces", input ?? {});
+                // 仅传入实际被物理删除的 cleanedSessionIds，绝不把被跳过工作区中的会话误判为已删除。
+                clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, res?.cleanedSessionIds ?? [], {
+                    archivedSessionIds: archivedSessionIdsAt(),
+                });
                 if (res.cleanedSessionIds.length > 0) void refreshSessionList();
                 return res;
             };
