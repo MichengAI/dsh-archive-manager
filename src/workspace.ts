@@ -19,7 +19,7 @@ import { sessionDir } from "@deepseek-ai/dsh-spill-local";
 import { defineDomain } from "@deepseek-ai/dsh-storage-domain";
 import { favoriteInputSchema, favoriteStateSchema, favoriteInvocations } from "./archive-organizer.js";
 import { cleanDeletedWorkspacesTargetSchema, deletedWorkspaceInvocations } from "./deleted-workspace-contract.js";
-import type { CleanDeletedWorkspacesResult, DeletedWorkspaceDiagnosis, DeletedWorkspaceResidual } from "./deleted-workspace-contract.js";
+import type { CleanDeletedWorkspacesFailure, CleanDeletedWorkspacesResult, DeletedWorkspaceDiagnosis, DeletedWorkspaceResidual } from "./deleted-workspace-contract.js";
 import { moveSessionToWorkspace } from "./session-move.js";
 import type { SessionMoveResult, SessionMoveContext } from "./session-move.js";
 
@@ -158,6 +158,11 @@ function strictCodec(typeSymbol: string, schema: Schema<unknown>) {
 		create: () => schema,
 		schema,
 	};
+}
+
+/** 识别外部 IM 通道会话（兼容旧版 `im:` 前缀与新版 `dsh-im-session-` 前缀）。 */
+function isImSessionId(sessionId: string): boolean {
+	return sessionId.startsWith("im:") || sessionId.startsWith("dsh-im-session-");
 }
 
 /** 经 typert Gateway 暴露的方法。子类与 overlay 共用一份，避免把内部方法（如目录删除和索引清理）也变成 RPC 端点。 */
@@ -778,9 +783,9 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		return { items };
 	}
 	/** 只读句柄必须关闭，避免激活 Agent 或写入会话日志。 */
-	/** 普通冷会话（登记工作区、未分组及已归档）均支持重建，排除子代理、活跃及活动中会话。 */
+	/** 普通冷会话（登记工作区、未分组及已归档）均支持重建，排除子代理、IM 通道、活跃及活动中会话。 */
 	async cacheRebuildEligible(header: Header) {
-		if (header.origin !== undefined || header.id.startsWith("im:") || this.ctx.get("sessions")?.get(header.id) !== undefined) return false;
+		if (header.origin !== undefined || isImSessionId(header.id) || this.ctx.get("sessions")?.get(header.id) !== undefined) return false;
 		const activity = await this.ctx.waterfall("workspace/session-activity", { sessionId: header.id as never }, () => Promise.resolve([]));
 		return activity.length === 0 && this.ctx.get("sessions")?.get(header.id) === undefined;
 	}
@@ -1011,7 +1016,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	async deleteSessionCore(sessionId: string, descendantHeaders?: Header[]) {
 		if (!(await this.sessionKnown(sessionId))) {
 			await this.cleanupUnknownArchivedSession(sessionId);
-			return { deleted: true, skipped: true };
+			return { deleted: true, skipped: true, deletedDescendantIds: [] as string[] };
 		}
 		const sessions = this.ctx.get("sessions");
 		const live = sessions?.get(sessionId);
@@ -1042,7 +1047,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			await this.publishColdSessionRemoval(sessionId, sessions);
 		const projCache = this.ctx.get("sessionProjectionCache");
 		if (projCache !== void 0) await projCache.requireTable().delete(sessionId);
-		await this.deleteDescendants(sessionId, descendantHeaders);
+		const deletedDescendantIds = await this.deleteDescendants(sessionId, descendantHeaders);
 		await this.cleanSpill(sessionId);
 		await this.removeTranscriptDirectory(sessionId);
 		// 只有物理工件删除成功后才能提交记账清理；否则批量目标会因归档标记
@@ -1052,7 +1057,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		// 物理删除已成功：此时再清父类索引。后续记账失败时保留索引，便于重试。
 		this.forgetIndexedSession(sessionId);
 		this.publishDeletedSession(sessionId);
-		return { deleted: true };
+		return { deleted: true, deletedDescendantIds };
 	}
 	/** 删除完成后通知全部客户端；新版不再通过伪造冷会话生命周期触发通知。 */
 	publishDeletedSession(sessionId: string) {
@@ -1183,7 +1188,8 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	/** 尽力而为的级联删除：删除 `sessionId` 的 SUBAGENT 子会话。
 	 * 仅头部标记 `origin: "subagent"` 的会话参与：单凭 `parentSession` 有歧义
 	 *（fork 分支也携带它），而 fork 分支是独立的用户会话，绝不能被级联删除。 */
-	async deleteDescendants(sessionId: string, storedHeaders?: Header[]) {
+	async deleteDescendants(sessionId: string, storedHeaders?: Header[]): Promise<string[]> {
+		const deletedIds: string[] = [];
 		try {
 			const descendants = [];
 			const collected = new Set<string>();
@@ -1212,7 +1218,13 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			for (const childId of descendants) {
 				try {
 					if (!(await this.sessionKnown(childId))) continue;
-					await this.deleteSessionCore(childId, storedHeaders);
+					const result = await this.deleteSessionCore(childId, storedHeaders);
+					if (!result.skipped) {
+						deletedIds.push(childId);
+						if (result.deletedDescendantIds.length > 0) {
+							deletedIds.push(...result.deletedDescendantIds);
+						}
+					}
 				} catch (error) {
 					this.ctx.logger.warn(
 						`archive-manager: cascade delete of subagent session "${childId}" (child of "${sessionId}") failed: ${String(error)}`,
@@ -1224,6 +1236,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 				`archive-manager: descendant enumeration for deleted session "${sessionId}" failed: ${String(error)}`,
 			);
 		}
+		return deletedIds;
 	}
 	/** 尽力而为的 spill 清理：移除该会话作用域的 spill 目录。 */
 	async cleanSpill(sessionId: string) {
@@ -1420,11 +1433,17 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			const persistence = this.ctx.get("sessionPersistence");
 			const cleanedCwds: string[] = [];
 			const cleanedSessionIds: string[] = [];
-			const failures: { cwd: string; message: string }[] = [];
+			const cleanedSessionIdSet = new Set<string>();
+			const failures: CleanDeletedWorkspacesFailure[] = [];
 
 			for (const group of selected) {
 				if (group.activeDetails.length > 0) {
-					failures.push({ cwd: group.cwd, message: group.activeDetails.join("; ").slice(0, 400) });
+					failures.push({
+						cwd: group.cwd,
+						message: group.activeDetails.join("; ").slice(0, 400),
+						code: "ACTIVE_SESSION",
+						activeCount: group.activeDetails.length,
+					});
 					continue;
 				}
 				const bucketDirs = new Set<string>();
@@ -1457,8 +1476,15 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 				for (const header of ordered) {
 					try {
 						if (!(await this.sessionKnown(header.id))) continue;
-						await this.deleteSessionCore(header.id, storedHeaders);
-						cleanedSessionIds.push(header.id);
+						const deleted = await this.deleteSessionCore(header.id, storedHeaders);
+						if (!deleted.skipped) {
+							for (const deletedId of [header.id, ...deleted.deletedDescendantIds]) {
+								if (!cleanedSessionIdSet.has(deletedId)) {
+									cleanedSessionIdSet.add(deletedId);
+									cleanedSessionIds.push(deletedId);
+								}
+							}
+						}
 					} catch (error) {
 						failures.push({ cwd: group.cwd, message: deletionFailureMessage(error) });
 						groupFailed = true;
@@ -1568,7 +1594,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		}>();
 
 		for (const header of headersById.values()) {
-			if (accountedSessionIds.has(header.id) || header.id.startsWith("im:")) continue;
+			if (accountedSessionIds.has(header.id) || isImSessionId(header.id)) continue;
 			if (typeof header.cwd !== "string" || header.cwd.length === 0 || !isAbsolute(header.cwd)) continue;
 			const info = await resolvePath(header.cwd, pathCache);
 			if (registeredKeys.has(info.canonicalKey) || registeredKeys.has(info.lexicalKey)) continue;

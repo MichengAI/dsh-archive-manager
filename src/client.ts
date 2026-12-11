@@ -1259,7 +1259,11 @@ export function startArchiveClient(require: HostRequire) {
 						void cacheController.current?.load();
 					}
 					if (res.failures.length > 0) {
-						setError(res.failures.map((failure) => `${failure.cwd}: ${failure.message}`).join("; "));
+						setError(res.failures.map((failure) => (
+							failure.code === "ACTIVE_SESSION"
+								? t("organizer.deletedWorkspaceActiveFailure", { cwd: failure.cwd, count: failure.activeCount ?? 1 })
+								: `${failure.cwd}: ${failure.message}`
+						)).join("; "));
 					} else if (res.cleanedSessionIds.length > 0) {
 						setNotice(t("organizer.deletedWorkspaceCleanSuccess", { sessions: res.cleanedSessionIds.length, workspaces: res.cleanedCwds.length }));
 					} else {
@@ -1798,6 +1802,17 @@ export function startArchiveClient(require: HostRequire) {
 						modalFooterButton({ danger: true, disabled: busy || deletedWorkspaceCleaning, onClick: confirmCleanDeletedWorkspace, children: t(deletedWorkspaceCleaning ? "organizer.cleaning" : "organizer.deletedWorkspaceConfirmAction") }),
 					] }),
 					children: (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
+						deletedWorkspaceTarget?.kind === "missing" && (0, react_jsx_runtime.jsx)("div", {
+							className: "dsham_archivePreview",
+							"data-dsham-deleted-workspace-batch-paths": "true",
+							children: deletedWorkspaceTarget.items.map((item) => (0, react_jsx_runtime.jsxs)("div", {
+								className: "dsham_deletedWorkspaceRow",
+								children: [
+									(0, react_jsx_runtime.jsx)("div", { className: "dsham_deletedWorkspacePath", children: item.cwd }),
+									(0, react_jsx_runtime.jsx)("span", { className: "dsham_settingsCount", children: t("archives.sessionCount", { n: item.totalCount }) }),
+								],
+							}, item.cwd)),
+						}),
 						deletedWorkspaceCleaning && (0, react_jsx_runtime.jsxs)("div", { role: "status", children: [t("organizer.cleaning"), (0, react_jsx_runtime.jsx)("progress", { "aria-label": t("organizer.progress") })] }),
 						error !== null && (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsError", role: "alert", children: error }),
 					] })

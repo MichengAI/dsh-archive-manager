@@ -2306,6 +2306,8 @@ test("cleanDeletedWorkspaces 阻止清理存在运行中会话的工作区，并
 	assert.deepEqual(blocked.cleanedCwds, []);
 	assert.deepEqual(blocked.cleanedSessionIds, []);
 	assert.equal(blocked.failures.length, 1, "存在活跃会话时整个工作区应被拦截并记入 failures");
+	assert.equal(blocked.failures[0].code, "ACTIVE_SESSION");
+	assert.equal(blocked.failures[0].activeCount, 1);
 	assert.equal(existsSync(env.located.get(sIdle)), true, "同一工作区下的其它会话也不得被误删");
 
 	isRunning = false;
@@ -2313,4 +2315,50 @@ test("cleanDeletedWorkspaces 阻止清理存在运行中会话的工作区，并
 	assert.deepEqual(retried.cleanedCwds, [realBusyDir]);
 	assert.deepEqual([...retried.cleanedSessionIds].sort(), [sBusy, sIdle].sort());
 	assert.equal(retried.failures.length, 0);
+});
+
+test("diagnoseDeletedWorkspaces/cleanDeletedWorkspaces 排除 dsh-im-session- 并在真盘级联删除子代理时完整计入 cleanedSessionIds", async () => {
+	const cwdImOnly = "D:\\\\im-only-cwd";
+	const cwdCascade = "D:\\\\cascade-deleted";
+	const sImModern = "dsh-im-session-11111111-1111-4111-8111-111111111111";
+	const sParent = SID(401);
+	const sChild = SID(402);
+
+	const env = buildRoot({
+		headers: [
+			header(sImModern, cwdImOnly),
+			header(sParent, cwdCascade),
+			header(sChild, cwdCascade, { parentSession: sParent, origin: "subagent" }),
+		],
+	});
+	const realCascadeDir = env.persistence.headers.find((h) => h.id === sParent).cwd;
+	rmSync(realCascadeDir, { recursive: true, force: true });
+
+	// 模拟真实磁盘列表与 stat：目录一旦被 removeTranscriptDirectory 删掉，persistence.list 与 stat 就不再返回它
+	const allHeaders = [...env.persistence.headers];
+	env.persistence.list = async () =>
+		allHeaders.filter((h) => existsSync(env.located.get(h.id))).map((header) => ({ header }));
+	env.persistence.stat = async (id) => {
+		const path = env.located.get(id);
+		const found = allHeaders.find((h) => h.id === id);
+		return path && found && existsSync(path) ? { header: found } : undefined;
+	};
+
+	const registry = await mountWorkspaceRegistry(env);
+
+	// 1) dsh-im-session-* 既不被缓存重建选中，也不被诊断或误删为已删除工作区残留
+	assert.equal(await registry.cacheRebuildEligible(allHeaders[0]), false, "dsh-im-session- 不应进入缓存重建候选");
+	const diagnosis = await registry.diagnoseDeletedWorkspaces();
+	assert.equal(diagnosis.count, 1, "仅应命中 cwdCascade，完全排除仅含 dsh-im-session- 的目录");
+	assert.equal(diagnosis.items[0].cwd, realCascadeDir);
+	assert.equal(diagnosis.items[0].totalCount, 2);
+
+	// 2) 清理 cwdCascade 时 sParent 先删并级联 sChild，cleanedSessionIds 仍须完整包含二者
+	const res = await registry.cleanDeletedWorkspaces({ cwds: [realCascadeDir] });
+	assert.deepEqual(res.cleanedCwds, [realCascadeDir]);
+	assert.deepEqual([...res.cleanedSessionIds].sort(), [sParent, sChild].sort());
+	assert.equal(res.failures.length, 0);
+	assert.equal(existsSync(env.located.get(sParent)), false);
+	assert.equal(existsSync(env.located.get(sChild)), false);
+	assert.equal(existsSync(env.located.get(sImModern)), true, "dsh-im-session- 日志文件必须保留不受影响");
 });

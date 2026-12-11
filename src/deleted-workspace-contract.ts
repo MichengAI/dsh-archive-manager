@@ -23,11 +23,18 @@ export interface CleanDeletedWorkspacesTarget {
   cwds?: string[];
 }
 
+export interface CleanDeletedWorkspacesFailure {
+  cwd: string;
+  message: string;
+  code?: "ACTIVE_SESSION";
+  activeCount?: number;
+}
+
 export interface CleanDeletedWorkspacesResult {
   cleanedCwds: string[];
   cleanedSessionIds: string[];
   skippedCwds: string[];
-  failures: { cwd: string; message: string }[];
+  failures: CleanDeletedWorkspacesFailure[];
 }
 
 function parseNonNegInt(value: unknown, field: string): number {
@@ -125,7 +132,15 @@ export const cleanDeletedWorkspacesResultSchema = {
       !Array.isArray(val.failures) ||
       val.failures.some((item) => {
         const entry = record(item);
-        return !entry || typeof entry.cwd !== "string" || typeof entry.message !== "string";
+        if (!entry || typeof entry.cwd !== "string" || typeof entry.message !== "string") return true;
+        if (entry.code !== undefined && entry.code !== "ACTIVE_SESSION") return true;
+        if (
+          entry.activeCount !== undefined &&
+          (typeof entry.activeCount !== "number" || !Number.isInteger(entry.activeCount) || entry.activeCount < 1)
+        ) {
+          return true;
+        }
+        return false;
       })
     ) {
       throw new TypeError("invalid clean deleted workspaces failures");

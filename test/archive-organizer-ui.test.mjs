@@ -101,7 +101,7 @@ test("OrganizerPanel: 展示已删除工作区残留卡片，区分失效目录�
   };
   const html = renderToStaticMarkup(React.createElement(Panel, panelElementProps));
   assert.match(html, /data-dsham-deleted-workspaces="true"/);
-  assert.match(html, /发现 2 个已删除工作区的残留（共 6 条会话 · 约 5.0 KB）/);
+  assert.match(html, /发现 2 个未关联工作区的目录残留（共 6 条会话 · 约 5.0 KB）/);
   assert.match(html, /原目录已不存在/);
   assert.match(html, /原目录仍在本地/);
   assert.match(html, /有会话运行中/);

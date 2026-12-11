@@ -1105,6 +1105,7 @@ test("ArchivedSessionsSection: 点击清理已删除工作区弹窗确认并刷�
     let workspaceSnapshot = { items: [{ workspaceId: "w1", title: "w1", path: "D:\\active", sessionIds: [], createdAt: "2026-01-01" }], archivedSessionIds: archivedIds, phase: "ready" };
     let diagnoseCalls = 0, orphanCalls = 0, cacheCalls = 0;
     const cleanedCalls = [];
+    let allowActiveFailure = false;
     const props = {
       sessionStore: source({ byId: {} }),
       workspaceStore: { subscribe: () => () => {}, getSnapshot: () => workspaceSnapshot },
@@ -1125,10 +1126,18 @@ test("ArchivedSessionsSection: 点击清理已删除工作区弹窗确认并刷�
       },
       cleanDeletedWorkspaces: async (input) => {
         cleanedCalls.push(input);
+        if (allowActiveFailure) {
+          return {
+            cleanedCwds: [],
+            cleanedSessionIds: [],
+            skippedCwds: [],
+            failures: [{ cwd: input.cwds[0], message: "raw active text", code: "ACTIVE_SESSION", activeCount: 2 }],
+          };
+        }
         deletedItems = deletedItems.filter(item => !input.cwds.includes(item.cwd));
         return { cleanedCwds: input.cwds, cleanedSessionIds: ["s1", "s2", "s3"], skippedCwds: [], failures: [] };
       },
-      t: key => key,
+      t: (key, values) => values ? `${key}:${JSON.stringify(values)}` : key,
     };
     const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
     let tree;
@@ -1147,12 +1156,40 @@ test("ArchivedSessionsSection: 点击清理已删除工作区弹窗确认并刷�
     const panel = nodes(tree).find(node => node.type?.name === "OrganizerPanel");
     assert.equal(panel.props.deletedWorkspaces.count, 2);
 
-    // 触发单条清理打开确认弹窗
+    // 先触发批量清理失效目录确认弹窗，验证弹窗正文显式列出全部待清理 cwd 路径
+    panel.props.onCleanMissingDeletedWorkspaces([deletedItems[0], { ...deletedItems[1], directoryExists: false }]);
+    render();
+    const batchModal = nodes(tree).find(node => node.type?.name === "SettingsModal" && node.props.open === true);
+    assert.ok(batchModal, "应打开批量清理已失效目录确认弹窗");
+    assert.equal(batchModal.props.title, "organizer.deletedWorkspaceConfirmMissingTitle");
+    const batchPathContainer = nodes(batchModal.props.children).find(node => node.props?.["data-dsham-deleted-workspace-batch-paths"] === "true");
+    assert.ok(batchPathContainer, "批量确认弹窗应显式渲染待清理目录路径列表");
+    const renderedPaths = nodes(batchPathContainer).filter(node => node.props?.className === "dsham_deletedWorkspacePath").map(node => node.props.children);
+    assert.deepEqual(renderedPaths, ["D:\\gone-proj", "D:\\local-proj"]);
+    batchModal.props.onClose();
+    render();
+
+    // 触发单条清理先验证 ACTIVE_SESSION 错误按前端文案本地化渲染
+    allowActiveFailure = true;
+    panel.props.onCleanDeletedWorkspace(deletedItems[0]);
+    render();
+    const confirmBlockedModal = nodes(tree).find(node => node.type?.name === "SettingsModal" && node.props.open === true);
+    assert.ok(confirmBlockedModal);
+    await nodes(confirmBlockedModal.props.footer).filter(node => typeof node.props?.onClick === "function").at(-1).props.onClick();
+    await tick();
+    render();
+    const alertNode = nodes(tree).find(node => node.props?.role === "alert");
+    assert.ok(alertNode && String(alertNode.props.children).includes("organizer.deletedWorkspaceActiveFailure"), "ACTIVE_SESSION 失败应使用本地化提示键");
+    confirmBlockedModal.props.onClose();
+    render();
+
+    // 触发单条正常清理打开确认弹窗
+    allowActiveFailure = false;
     panel.props.onCleanDeletedWorkspace(deletedItems[0]);
     render();
     const confirmModal = nodes(tree).find(node => node.type?.name === "SettingsModal" && node.props.open === true);
     assert.ok(confirmModal, "应打开已删除工作区清理确认弹窗");
-    assert.equal(confirmModal.props.title, "organizer.deletedWorkspaceConfirmTitle");
+    assert.ok(String(confirmModal.props.title).startsWith("organizer.deletedWorkspaceConfirmTitle"));
 
     const footerButtons = nodes(confirmModal.props.footer).filter(node => typeof node.props?.onClick === "function");
     const confirmBtn = footerButtons.at(-1);
@@ -1160,16 +1197,16 @@ test("ArchivedSessionsSection: 点击清理已删除工作区弹窗确认并刷�
     await tick();
     render();
 
-    assert.deepEqual(cleanedCalls, [{ cwds: ["D:\\gone-proj"] }]);
-    assert.equal(diagnoseCalls, 2, "清理后应重新诊断已删除工作区");
-    assert.equal(orphanCalls, 2, "清理后应同步刷新孤儿诊断");
-    assert.equal(cacheCalls, 2, "清理后应同步刷新缓存诊断");
+    assert.deepEqual(cleanedCalls, [{ cwds: ["D:\\gone-proj"] }, { cwds: ["D:\\gone-proj"] }]);
+    assert.equal(diagnoseCalls, 3, "清理后应重新诊断已删除工作区");
+    assert.equal(orphanCalls, 3, "清理后应同步刷新孤儿诊断");
+    assert.equal(cacheCalls, 3, "清理后应同步刷新缓存诊断");
 
     // 仅工作区列表引用变化（模拟官方「删除工作区」移除项目）时，自动重新诊断
     workspaceSnapshot = { ...workspaceSnapshot, items: [] };
     render();
     await tick();
-    assert.equal(diagnoseCalls, 3, "工作区列表变化时应自动触发重新诊断");
+    assert.equal(diagnoseCalls, 4, "工作区列表变化时应自动触发重新诊断");
 
     for (const cleanup of cleanups) cleanup?.();
   } finally {

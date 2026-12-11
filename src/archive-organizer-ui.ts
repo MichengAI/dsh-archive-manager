@@ -153,8 +153,8 @@ export const organizerZh = {
   "organizer.cleanOrphans": "清理全部孤儿",
   "organizer.cleaning": "清理中…",
   "organizer.orphanCleanSuccess": "已成功清理 {n} 个无主子代理会话。",
-  "organizer.deletedWorkspaceTitle": "发现 {n} 个已删除工作区的残留（共 {sessions} 条会话 · 约 {size}）",
-  "organizer.deletedWorkspaceDesc": "这些会话的原工作区已从侧栏移除。清理仅删除 DSH 中的会话记录与缓存，绝不会删除本地项目文件夹。",
+  "organizer.deletedWorkspaceTitle": "发现 {n} 个未关联工作区的目录残留（共 {sessions} 条会话 · 约 {size}）",
+  "organizer.deletedWorkspaceDesc": "这些目录当前未登记在侧栏工作区中（可能来自已删除的工作区或独立目录会话）。清理仅删除 DSH 中的会话记录与缓存，绝不会删除本地项目文件夹。",
   "organizer.deletedWorkspaceMissingBadge": "原目录已不存在",
   "organizer.deletedWorkspacePresentBadge": "原目录仍在本地",
   "organizer.deletedWorkspaceActiveBadge": "有会话运行中",
@@ -164,13 +164,14 @@ export const organizerZh = {
   "organizer.deletedWorkspaceCollapse": "收起明细",
   "organizer.deletedWorkspaceExpand": "展开明细",
   "organizer.deletedWorkspaceActiveHint": "该工作区下有会话正在运行，请先停止后再清理",
-  "organizer.deletedWorkspaceConfirmTitle": "清理已删除工作区「{name}」的残留记录",
-  "organizer.deletedWorkspaceConfirmDesc": "将永久删除工作区路径 {cwd} 在 DSH 中的全部 {n} 条残留记录（含 {unarchived} 条未归档、{archived} 条已归档及 {hidden} 条隐藏空白/子代理记录）与相关缓存。本地项目文件夹（若仍存在）不会被删除，此操作不可恢复。",
-  "organizer.deletedWorkspaceConfirmMissingTitle": "清理全部已失效目录的工作区残留",
-  "organizer.deletedWorkspaceConfirmMissingDesc": "将永久删除 {n} 个本地目录已不存在的已删除工作区在 DSH 中的全部 {sessions} 条残留记录与相关缓存。此操作不可恢复。",
+  "organizer.deletedWorkspaceConfirmTitle": "清理目录「{name}」的 DSH 会话残留",
+  "organizer.deletedWorkspaceConfirmDesc": "将永久删除目录 {cwd} 在 DSH 中的全部 {n} 条未关联会话记录（含 {unarchived} 条未归档、{archived} 条已归档及 {hidden} 条隐藏空白/子代理记录）与相关缓存。本地项目文件夹（若仍存在）不会被删除，此操作不可恢复。",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "清理全部已失效目录的 DSH 残留",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "将永久删除以下 {n} 个本地目录已不存在的目录在 DSH 中的全部 {sessions} 条会话记录与相关缓存。此操作不可恢复。",
   "organizer.deletedWorkspaceConfirmAction": "确认永久清理",
-  "organizer.deletedWorkspaceCleanSuccess": "已清理 {workspaces} 个已删除工作区的 {sessions} 条残留会话。",
-  "organizer.deletedWorkspaceCleanSkipped": "选中的残留记录已不在可清理状态，已跳过。"
+  "organizer.deletedWorkspaceCleanSuccess": "已清理 {workspaces} 个目录的 {sessions} 条残留会话。",
+  "organizer.deletedWorkspaceCleanSkipped": "选中的残留记录已不在可清理状态，已跳过。",
+  "organizer.deletedWorkspaceActiveFailure": "{cwd}：存在 {count} 个正在运行的会话，请先停止后再清理"
 };
 
 export const organizerEn = {
@@ -202,8 +203,8 @@ export const organizerEn = {
   "organizer.cleanOrphans": "Clean up all orphans",
   "organizer.cleaning": "Cleaning up…",
   "organizer.orphanCleanSuccess": "Successfully cleaned up {n} orphan subagent sessions.",
-  "organizer.deletedWorkspaceTitle": "Found leftovers from {n} deleted workspaces ({sessions} sessions · ~{size})",
-  "organizer.deletedWorkspaceDesc": "These workspaces were removed from the sidebar, leaving session logs behind in DSH. Cleanup removes only DSH conversation records and caches, never your local project folders.",
+  "organizer.deletedWorkspaceTitle": "Found leftovers for {n} unassociated directories ({sessions} sessions · ~{size})",
+  "organizer.deletedWorkspaceDesc": "These directories are not currently registered as sidebar workspaces (for example, deleted workspaces or standalone directory sessions). Cleanup removes only DSH conversation records and caches, never your local project folders.",
   "organizer.deletedWorkspaceMissingBadge": "Folder missing",
   "organizer.deletedWorkspacePresentBadge": "Folder still on disk",
   "organizer.deletedWorkspaceActiveBadge": "Active session",
@@ -213,13 +214,14 @@ export const organizerEn = {
   "organizer.deletedWorkspaceCollapse": "Collapse",
   "organizer.deletedWorkspaceExpand": "Expand",
   "organizer.deletedWorkspaceActiveHint": "A session under this workspace is running; stop it before cleaning up",
-  "organizer.deletedWorkspaceConfirmTitle": "Clean leftovers for deleted workspace \"{name}\"",
-  "organizer.deletedWorkspaceConfirmDesc": "Permanently deletes all {n} leftover records for {cwd} in DSH ({unarchived} unarchived, {archived} archived, {hidden} hidden/subagent) and their caches. Your local project folder (if any) will not be deleted. This cannot be undone.",
-  "organizer.deletedWorkspaceConfirmMissingTitle": "Clean all missing-folder workspace leftovers",
-  "organizer.deletedWorkspaceConfirmMissingDesc": "Permanently deletes all {sessions} leftover records and caches in DSH across {n} deleted workspaces whose local folders no longer exist. This cannot be undone.",
+  "organizer.deletedWorkspaceConfirmTitle": "Clean DSH leftovers for directory \"{name}\"",
+  "organizer.deletedWorkspaceConfirmDesc": "Permanently deletes all {n} unassociated records for {cwd} in DSH ({unarchived} unarchived, {archived} archived, {hidden} hidden/subagent) and their caches. Your local project folder (if any) will not be deleted. This cannot be undone.",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "Clean all missing-directory leftovers",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Permanently deletes all {sessions} records and caches in DSH across the {n} missing local directories listed below. This cannot be undone.",
   "organizer.deletedWorkspaceConfirmAction": "Clean permanently",
-  "organizer.deletedWorkspaceCleanSuccess": "Cleaned {sessions} leftover sessions across {workspaces} deleted workspaces.",
-  "organizer.deletedWorkspaceCleanSkipped": "Selected leftovers are no longer eligible and were skipped."
+  "organizer.deletedWorkspaceCleanSuccess": "Cleaned {sessions} leftover sessions across {workspaces} directories.",
+  "organizer.deletedWorkspaceCleanSkipped": "Selected leftovers are no longer eligible and were skipped.",
+  "organizer.deletedWorkspaceActiveFailure": "{cwd}: {count} active session(s) running; stop them before cleaning up"
 };
 
 export const organizerRu = {
@@ -251,8 +253,8 @@ export const organizerRu = {
   "organizer.cleanOrphans": "Очистить всех сирот",
   "organizer.cleaning": "Очистка…",
   "organizer.orphanCleanSuccess": "Успешно очищено {n} осиротевших подагентов.",
-  "organizer.deletedWorkspaceTitle": "Найдены остатки {n} удалённых рабочих областей ({sessions} сессий · ~{size})",
-  "organizer.deletedWorkspaceDesc": "Эти рабочие области были удалены из боковой панели, но их журналы остались в DSH. Очистка удаляет только записи и кеши DSH и никогда не затрагивает локальные папки проекта.",
+  "organizer.deletedWorkspaceTitle": "Найдены остатки для {n} несвязанных каталогов ({sessions} сессий · ~{size})",
+  "organizer.deletedWorkspaceDesc": "Эти каталоги сейчас не зарегистрированы в боковой панели (например, удалённые рабочие области или отдельные сессии каталогов). Очистка удаляет только записи и кеши DSH и никогда не затрагивает локальные папки проекта.",
   "organizer.deletedWorkspaceMissingBadge": "Папка отсутствует",
   "organizer.deletedWorkspacePresentBadge": "Папка на диске",
   "organizer.deletedWorkspaceActiveBadge": "Активная сессия",
@@ -262,13 +264,14 @@ export const organizerRu = {
   "organizer.deletedWorkspaceCollapse": "Свернуть",
   "organizer.deletedWorkspaceExpand": "Развернуть",
   "organizer.deletedWorkspaceActiveHint": "В этой рабочей области выполняется сессия; остановите её перед очисткой",
-  "organizer.deletedWorkspaceConfirmTitle": "Очистить остатки удалённой области «{name}»",
-  "organizer.deletedWorkspaceConfirmDesc": "Навсегда удалит все {n} оставшихся записей для {cwd} в DSH (неархивных: {unarchived}, в архиве: {archived}, скрытых/подагентов: {hidden}) и их кеши. Локальная папка проекта не будет удалена. Это действие необратимо.",
-  "organizer.deletedWorkspaceConfirmMissingTitle": "Очистить остатки для всех отсутствующих папок",
-  "organizer.deletedWorkspaceConfirmMissingDesc": "Навсегда удалит все {sessions} оставшихся записей и кеши в DSH для {n} удалённых рабочих областей, чьих локальных папок больше нет на диске. Это действие необратимо.",
+  "organizer.deletedWorkspaceConfirmTitle": "Очистить остатки DSH для каталога «{name}»",
+  "organizer.deletedWorkspaceConfirmDesc": "Навсегда удалит все {n} несвязанных записей для {cwd} в DSH (неархивных: {unarchived}, в архиве: {archived}, скрытых/подагентов: {hidden}) и их кеши. Локальная папка проекта не будет удалена. Это действие необратимо.",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "Очистить остатки всех отсутствующих каталогов",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Навсегда удалит все {sessions} записей и кеши в DSH для {n} отсутствующих локальных каталогов из списка ниже. Это действие необратимо.",
   "organizer.deletedWorkspaceConfirmAction": "Удалить навсегда",
-  "organizer.deletedWorkspaceCleanSuccess": "Очищено {sessions} оставшихся сессий из {workspaces} удалённых рабочих областей.",
-  "organizer.deletedWorkspaceCleanSkipped": "Выбранные остатки уже недоступны для очистки и были пропущены."
+  "organizer.deletedWorkspaceCleanSuccess": "Очищено {sessions} оставшихся сессий из {workspaces} каталогов.",
+  "organizer.deletedWorkspaceCleanSkipped": "Выбранные остатки уже недоступны для очистки и были пропущены.",
+  "organizer.deletedWorkspaceActiveFailure": "{cwd}: выполняется активных сессий: {count}; остановите их перед очисткой"
 };
 export const organizerJa = {
   "organizer.cacheMissing": "{n} 件をスキップ：元のログが存在しません",
@@ -315,8 +318,8 @@ export const organizerJa = {
   "organizer.cleanOrphans": "すべての孤立サブエージェントをクリーンアップ",
   "organizer.cleaning": "クリーンアップ中…",
   "organizer.orphanCleanSuccess": "{n} 件の孤立サブエージェントセッションを正常にクリーンアップしました。",
-  "organizer.deletedWorkspaceTitle": "削除済みワークスペース {n} 件の残留が見つかりました（{sessions} セッション · 約 {size}）",
-  "organizer.deletedWorkspaceDesc": "これらのワークスペースはサイドバーから削除されましたが、ログが DSH に残っています。クリーンアップは DSH 内の会話記録とキャッシュのみを削除し、ローカルのプロジェクトフォルダは削除しません。",
+  "organizer.deletedWorkspaceTitle": "ワークスペース未紐付けディレクトリ {n} 件の残留が見つかりました（{sessions} セッション · 約 {size}）",
+  "organizer.deletedWorkspaceDesc": "これらのディレクトリは現在サイドバーのワークスペースに登録されていません（削除済みワークスペースや単独ディレクトリセッションなど）。クリーンアップは DSH 内の会話記録とキャッシュのみを削除し、ローカルフォルダは削除しません。",
   "organizer.deletedWorkspaceMissingBadge": "フォルダなし",
   "organizer.deletedWorkspacePresentBadge": "ローカルに存在",
   "organizer.deletedWorkspaceActiveBadge": "実行中のセッションあり",
@@ -326,13 +329,14 @@ export const organizerJa = {
   "organizer.deletedWorkspaceCollapse": "折りたたむ",
   "organizer.deletedWorkspaceExpand": "展開する",
   "organizer.deletedWorkspaceActiveHint": "実行中のセッションがあるため、停止してからクリーンアップしてください",
-  "organizer.deletedWorkspaceConfirmTitle": "削除済みワークスペース「{name}」の残留をクリーンアップ",
-  "organizer.deletedWorkspaceConfirmDesc": "DSH 内の {cwd} に残る全 {n} 件の記録（未アーカイブ {unarchived}、アーカイブ済み {archived}、非表示/サブエージェント {hidden}）とキャッシュを完全に削除します。ローカルのプロジェクトフォルダは削除されません。この操作は元に戻せません。",
-  "organizer.deletedWorkspaceConfirmMissingTitle": "存在しないフォルダのワークスペース残留をすべてクリーンアップ",
-  "organizer.deletedWorkspaceConfirmMissingDesc": "ローカルフォルダが既に存在しない {n} 件の削除済みワークスペースについて、DSH 内の全 {sessions} 件の残留記録とキャッシュを完全に削除します。この操作は元に戻せません。",
+  "organizer.deletedWorkspaceConfirmTitle": "ディレクトリ「{name}」の DSH 残留をクリーンアップ",
+  "organizer.deletedWorkspaceConfirmDesc": "DSH 内の {cwd} に関連付けられていない全 {n} 件の記録（未アーカイブ {unarchived}、アーカイブ済み {archived}、非表示/サブエージェント {hidden}）とキャッシュを完全に削除します。ローカルのプロジェクトフォルダは削除されません。この操作は元に戻せません。",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "存在しないディレクトリの残留をすべてクリーンアップ",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "ローカルに存在しない以下の {n} 件のディレクトリについて、DSH 内の全 {sessions} 件の記録とキャッシュを完全に削除します。この操作は元に戻せません。",
   "organizer.deletedWorkspaceConfirmAction": "完全に削除",
-  "organizer.deletedWorkspaceCleanSuccess": "{workspaces} 件の削除済みワークスペースから {sessions} 件の残留セッションをクリーンアップしました。",
-  "organizer.deletedWorkspaceCleanSkipped": "選択された残留は対象外になったためスキップされました。"
+  "organizer.deletedWorkspaceCleanSuccess": "{workspaces} 件のディレクトリから {sessions} 件の残留セッションをクリーンアップしました。",
+  "organizer.deletedWorkspaceCleanSkipped": "選択された残留は対象外になったためスキップされました。",
+  "organizer.deletedWorkspaceActiveFailure": "{cwd}: 実行中のセッションが {count} 件あります。停止してからクリーンアップしてください"
 };
 
 export const organizerEs = {
@@ -380,8 +384,8 @@ export const organizerEs = {
   "organizer.cleanOrphans": "Limpiar todos los huérfanos",
   "organizer.cleaning": "Limpiando…",
   "organizer.orphanCleanSuccess": "Se limpiaron exitosamente {n} sesiones de subagentes huérfanos.",
-  "organizer.deletedWorkspaceTitle": "Se encontraron restos de {n} espacios de trabajo eliminados ({sessions} sesiones · ~{size})",
-  "organizer.deletedWorkspaceDesc": "Estos espacios de trabajo se quitaron de la barra lateral, pero sus registros siguen en DSH. La limpieza solo elimina registros y cachés de DSH, nunca sus carpetas locales.",
+  "organizer.deletedWorkspaceTitle": "Se encontraron restos de {n} directorios sin espacio de trabajo asociado ({sessions} sesiones · ~{size})",
+  "organizer.deletedWorkspaceDesc": "Estos directorios no están registrados actualmente en la barra lateral (por ejemplo, espacios de trabajo eliminados o sesiones independientes). La limpieza solo elimina registros y cachés de DSH, nunca sus carpetas locales.",
   "organizer.deletedWorkspaceMissingBadge": "Carpeta inexistente",
   "organizer.deletedWorkspacePresentBadge": "Carpeta aún en disco",
   "organizer.deletedWorkspaceActiveBadge": "Sesión activa",
@@ -391,13 +395,14 @@ export const organizerEs = {
   "organizer.deletedWorkspaceCollapse": "Contraer",
   "organizer.deletedWorkspaceExpand": "Expandir",
   "organizer.deletedWorkspaceActiveHint": "Hay una sesión activa en este espacio de trabajo; deténgala antes de limpiar",
-  "organizer.deletedWorkspaceConfirmTitle": "Limpiar restos del espacio eliminado \"{name}\"",
-  "organizer.deletedWorkspaceConfirmDesc": "Elimina permanentemente los {n} registros restantes de {cwd} en DSH ({unarchived} sin archivar, {archived} archivadas, {hidden} ocultas/subagentes) y sus cachés. Su carpeta local del proyecto no se eliminará. Esta acción no se puede deshacer.",
-  "organizer.deletedWorkspaceConfirmMissingTitle": "Limpiar todos los restos de carpetas inexistentes",
-  "organizer.deletedWorkspaceConfirmMissingDesc": "Elimina permanentemente los {sessions} registros restantes y cachés en DSH de {n} espacios eliminados cuyas carpetas locales ya no existen. Esta acción no se puede deshacer.",
+  "organizer.deletedWorkspaceConfirmTitle": "Limpiar restos en DSH del directorio \"{name}\"",
+  "organizer.deletedWorkspaceConfirmDesc": "Elimina permanentemente los {n} registros no asociados de {cwd} en DSH ({unarchived} sin archivar, {archived} archivadas, {hidden} ocultas/subagentes) y sus cachés. Su carpeta local del proyecto no se eliminará. Esta acción no se puede deshacer.",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "Limpiar todos los restos de directorios inexistentes",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Elimina permanentemente los {sessions} registros y cachés en DSH de los {n} directorios locales inexistentes indicados abajo. Esta acción no se puede deshacer.",
   "organizer.deletedWorkspaceConfirmAction": "Eliminar permanentemente",
-  "organizer.deletedWorkspaceCleanSuccess": "Se limpiaron {sessions} sesiones restantes de {workspaces} espacios eliminados.",
-  "organizer.deletedWorkspaceCleanSkipped": "Los restos seleccionados ya no aplican y fueron omitidos."
+  "organizer.deletedWorkspaceCleanSuccess": "Se limpiaron {sessions} sesiones restantes de {workspaces} directorios.",
+  "organizer.deletedWorkspaceCleanSkipped": "Los restos seleccionados ya no aplican y fueron omitidos.",
+  "organizer.deletedWorkspaceActiveFailure": "{cwd}: hay {count} sesión(es) activa(s) en ejecución; deténgalas antes de limpiar"
 };
 
 export const organizerFr = {
@@ -445,8 +450,8 @@ export const organizerFr = {
   "organizer.cleanOrphans": "Nettoyer tous les orphelins",
   "organizer.cleaning": "Nettoyage en cours…",
   "organizer.orphanCleanSuccess": "{n} sessions de sous-agents orphelins ont été nettoyées avec succès.",
-  "organizer.deletedWorkspaceTitle": "Résidus de {n} espaces de travail supprimés trouvés ({sessions} sessions · ~{size})",
-  "organizer.deletedWorkspaceDesc": "Ces espaces de travail ont été retirés de la barre latérale mais leurs journaux subsistent dans DSH. Le nettoyage supprime uniquement les enregistrements et caches DSH, jamais vos dossiers locaux.",
+  "organizer.deletedWorkspaceTitle": "Résidus trouvés pour {n} dossiers sans espace de travail associé ({sessions} sessions · ~{size})",
+  "organizer.deletedWorkspaceDesc": "Ces dossiers ne sont actuellement associés à aucun espace de travail de la barre latérale (espaces supprimés ou sessions de dossier autonomes). Le nettoyage supprime uniquement les enregistrements et caches DSH, jamais vos dossiers locaux.",
   "organizer.deletedWorkspaceMissingBadge": "Dossier absent",
   "organizer.deletedWorkspacePresentBadge": "Dossier sur le disque",
   "organizer.deletedWorkspaceActiveBadge": "Session active",
@@ -456,13 +461,14 @@ export const organizerFr = {
   "organizer.deletedWorkspaceCollapse": "Réduire",
   "organizer.deletedWorkspaceExpand": "Développer",
   "organizer.deletedWorkspaceActiveHint": "Une session est en cours dans cet espace ; arrêtez-la avant de nettoyer",
-  "organizer.deletedWorkspaceConfirmTitle": "Nettoyer les résidus de l'espace supprimé « {name} »",
-  "organizer.deletedWorkspaceConfirmDesc": "Supprime définitivement les {n} enregistrements restants pour {cwd} dans DSH ({unarchived} non archivées, {archived} archivées, {hidden} masquées/sous-agents) ainsi que leurs caches. Votre dossier local ne sera pas supprimé. Action irréversible.",
+  "organizer.deletedWorkspaceConfirmTitle": "Nettoyer les résidus DSH du dossier « {name} »",
+  "organizer.deletedWorkspaceConfirmDesc": "Supprime définitivement les {n} enregistrements non associés pour {cwd} dans DSH ({unarchived} non archivées, {archived} archivées, {hidden} masquées/sous-agents) ainsi que leurs caches. Votre dossier local ne sera pas supprimé. Action irréversible.",
   "organizer.deletedWorkspaceConfirmMissingTitle": "Nettoyer tous les résidus de dossiers absents",
-  "organizer.deletedWorkspaceConfirmMissingDesc": "Supprime définitivement les {sessions} enregistrements et caches DSH de {n} espaces supprimés dont les dossiers locaux n'existent plus. Action irréversible.",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Supprime définitivement les {sessions} enregistrements et caches DSH des {n} dossiers locaux absents listés ci-dessous. Action irréversible.",
   "organizer.deletedWorkspaceConfirmAction": "Supprimer définitivement",
-  "organizer.deletedWorkspaceCleanSuccess": "{sessions} sessions résiduelles nettoyées sur {workspaces} espaces supprimés.",
-  "organizer.deletedWorkspaceCleanSkipped": "Les résidus sélectionnés ne sont plus éligibles et ont été ignorés."
+  "organizer.deletedWorkspaceCleanSuccess": "{sessions} sessions résiduelles nettoyées sur {workspaces} dossiers.",
+  "organizer.deletedWorkspaceCleanSkipped": "Les résidus sélectionnés ne sont plus éligibles et ont été ignorés.",
+  "organizer.deletedWorkspaceActiveFailure": "{cwd} : {count} session(s) active(s) en cours ; arrêtez-les avant de nettoyer"
 };
 
 export const organizerDe = {
@@ -510,8 +516,8 @@ export const organizerDe = {
   "organizer.cleanOrphans": "Alle verwaisten bereinigen",
   "organizer.cleaning": "Wird bereinigt…",
   "organizer.orphanCleanSuccess": "{n} verwaiste Subagenten-Sitzungen erfolgreich bereinigt.",
-  "organizer.deletedWorkspaceTitle": "Reste von {n} gelöschten Arbeitsbereichen gefunden ({sessions} Sitzungen · ca. {size})",
-  "organizer.deletedWorkspaceDesc": "Diese Arbeitsbereiche wurden aus der Seitenleiste entfernt, ihre Protokolle liegen jedoch noch in DSH. Die Bereinigung löscht nur DSH-Einträge und Caches, niemals lokale Projektordner.",
+  "organizer.deletedWorkspaceTitle": "Reste für {n} nicht verknüpfte Verzeichnisse gefunden ({sessions} Sitzungen · ca. {size})",
+  "organizer.deletedWorkspaceDesc": "Diese Verzeichnisse sind derzeit keinem Arbeitsbereich in der Seitenleiste zugeordnet (z. B. gelöschte Arbeitsbereiche oder eigenständige Verzeichnissitzungen). Die Bereinigung löscht nur DSH-Einträge und Caches, niemals lokale Projektordner.",
   "organizer.deletedWorkspaceMissingBadge": "Ordner fehlt",
   "organizer.deletedWorkspacePresentBadge": "Ordner vorhanden",
   "organizer.deletedWorkspaceActiveBadge": "Aktive Sitzung",
@@ -521,13 +527,14 @@ export const organizerDe = {
   "organizer.deletedWorkspaceCollapse": "Einklappen",
   "organizer.deletedWorkspaceExpand": "Ausklappen",
   "organizer.deletedWorkspaceActiveHint": "Eine Sitzung in diesem Arbeitsbereich läuft noch; bitte vorher stoppen",
-  "organizer.deletedWorkspaceConfirmTitle": "Reste des gelöschten Arbeitsbereichs „{name}“ bereinigen",
-  "organizer.deletedWorkspaceConfirmDesc": "Löscht alle {n} verbliebenen Einträge für {cwd} in DSH ({unarchived} nicht archiviert, {archived} archiviert, {hidden} versteckt/Subagenten) samt Caches dauerhaft. Ihr lokaler Projektordner bleibt erhalten. Dies kann nicht rückgängig gemacht werden.",
-  "organizer.deletedWorkspaceConfirmMissingTitle": "Alle Reste fehlender Arbeitsbereichsordner bereinigen",
-  "organizer.deletedWorkspaceConfirmMissingDesc": "Löscht alle {sessions} verbliebenen DSH-Einträge und Caches für {n} gelöschte Arbeitsbereiche, deren lokale Ordner nicht mehr existieren, dauerhaft. Dies kann nicht rückgängig gemacht werden.",
+  "organizer.deletedWorkspaceConfirmTitle": "DSH-Reste für Verzeichnis „{name}“ bereinigen",
+  "organizer.deletedWorkspaceConfirmDesc": "Löscht alle {n} nicht verknüpften Einträge für {cwd} in DSH ({unarchived} nicht archiviert, {archived} archiviert, {hidden} versteckt/Subagenten) samt Caches dauerhaft. Ihr lokaler Projektordner bleibt erhalten. Dies kann nicht rückgängig gemacht werden.",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "Alle Reste fehlender Verzeichnisse bereinigen",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Löscht alle {sessions} DSH-Einträge und Caches für die unten aufgeführten {n} nicht mehr vorhandenen lokalen Verzeichnisse dauerhaft. Dies kann nicht rückgängig gemacht werden.",
   "organizer.deletedWorkspaceConfirmAction": "Dauerhaft bereinigen",
-  "organizer.deletedWorkspaceCleanSuccess": "{sessions} verbliebene Sitzungen aus {workspaces} gelöschten Arbeitsbereichen bereinigt.",
-  "organizer.deletedWorkspaceCleanSkipped": "Ausgewählte Reste sind nicht mehr bereinigbar und wurden übersprungen."
+  "organizer.deletedWorkspaceCleanSuccess": "{sessions} verbliebene Sitzungen aus {workspaces} Verzeichnissen bereinigt.",
+  "organizer.deletedWorkspaceCleanSkipped": "Ausgewählte Reste sind nicht mehr bereinigbar und wurden übersprungen.",
+  "organizer.deletedWorkspaceActiveFailure": "{cwd}: {count} aktive Sitzung(en) laufen noch; bitte vor dem Bereinigen stoppen"
 };
 
 export const organizerPt = {
@@ -575,8 +582,8 @@ export const organizerPt = {
   "organizer.cleanOrphans": "Limpar todos os órfãos",
   "organizer.cleaning": "Limpando…",
   "organizer.orphanCleanSuccess": "{n} sessões de subagentes órfãos limpas com sucesso.",
-  "organizer.deletedWorkspaceTitle": "Encontrados resquícios de {n} espaços de trabalho excluídos ({sessions} sessões · ~{size})",
-  "organizer.deletedWorkspaceDesc": "Estes espaços de trabalho foram removidos da barra lateral, mas seus registros continuam no DSH. A limpeza remove apenas registros e caches no DSH, nunca suas pastas locais.",
+  "organizer.deletedWorkspaceTitle": "Encontrados resquícios de {n} diretórios sem espaço de trabalho associado ({sessions} sessões · ~{size})",
+  "organizer.deletedWorkspaceDesc": "Estes diretórios não estão atualmente registrados como espaços de trabalho na barra lateral (por exemplo, espaços excluídos ou sessões independentes). A limpeza remove apenas registros e caches no DSH, nunca suas pastas locais.",
   "organizer.deletedWorkspaceMissingBadge": "Pasta ausente",
   "organizer.deletedWorkspacePresentBadge": "Pasta no disco",
   "organizer.deletedWorkspaceActiveBadge": "Sessão ativa",
@@ -586,11 +593,12 @@ export const organizerPt = {
   "organizer.deletedWorkspaceCollapse": "Recolher",
   "organizer.deletedWorkspaceExpand": "Expandir",
   "organizer.deletedWorkspaceActiveHint": "Há uma sessão ativa neste espaço de trabalho; pare-a antes de limpar",
-  "organizer.deletedWorkspaceConfirmTitle": "Limpar resquícios do espaço excluído \"{name}\"",
-  "organizer.deletedWorkspaceConfirmDesc": "Exclui permanentemente todos os {n} registros restantes de {cwd} no DSH ({unarchived} não arquivadas, {archived} arquivadas, {hidden} ocultas/subagentes) e seus caches. Sua pasta local do projeto não será excluída. Esta ação não pode ser desfeita.",
-  "organizer.deletedWorkspaceConfirmMissingTitle": "Limpar todos os resquícios de pastas ausentes",
-  "organizer.deletedWorkspaceConfirmMissingDesc": "Exclui permanentemente todos os {sessions} registros e caches no DSH de {n} espaços excluídos cujas pastas locais não existem mais. Esta ação não pode ser desfeita.",
+  "organizer.deletedWorkspaceConfirmTitle": "Limpar resquícios no DSH do diretório \"{name}\"",
+  "organizer.deletedWorkspaceConfirmDesc": "Exclui permanentemente todos os {n} registros não associados de {cwd} no DSH ({unarchived} não arquivadas, {archived} arquivadas, {hidden} ocultas/subagentes) e seus caches. Sua pasta local do projeto não será excluída. Esta ação não pode ser desfeita.",
+  "organizer.deletedWorkspaceConfirmMissingTitle": "Limpar todos os resquícios de diretórios ausentes",
+  "organizer.deletedWorkspaceConfirmMissingDesc": "Exclui permanentemente todos os {sessions} registros e caches no DSH dos {n} diretórios locais ausentes listados abaixo. Esta ação não pode ser desfeita.",
   "organizer.deletedWorkspaceConfirmAction": "Limpar permanentemente",
-  "organizer.deletedWorkspaceCleanSuccess": "{sessions} sessões restantes limpas em {workspaces} espaços excluídos.",
-  "organizer.deletedWorkspaceCleanSkipped": "Os resquícios selecionados não são mais elegíveis e foram ignorados."
+  "organizer.deletedWorkspaceCleanSuccess": "{sessions} sessões restantes limpas em {workspaces} diretórios.",
+  "organizer.deletedWorkspaceCleanSkipped": "Os resquícios selecionados não são mais elegíveis e foram ignorados.",
+  "organizer.deletedWorkspaceActiveFailure": "{cwd}: {count} sessão(ões) ativa(s) em execução; pare-as antes de limpar"
 };
