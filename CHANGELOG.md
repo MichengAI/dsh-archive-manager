@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.7.0] - 2026-12-11
+
+### Features
+
+- **Unassociated directory residual diagnosis & cleanup**: Added a diagnostic and cleanup card in "Settings → Archived Sessions" (both Archived and Unarchived views) to detect DSH session leftovers (`unarchived`, `archived`, and hidden/subagent records) whose `cwd` is no longer in registered sidebar workspaces—typically left behind after removing a workspace with DSH's built-in "Remove workspace" action. Distinguishes missing folders from folders still on disk, blocks cleanup when any session under that directory is active, lists target paths before permanent deletion, cleans related projection caches and empty log buckets while strictly preserving local project folders, resets the main view when an open session is cleaned, and excludes IM sessions (`im:` / `dsh-im-session-`) from both cache rebuild diagnosis and unassociated-directory cleanup (#136).
+
+### Bug Fixes
+
+- **Reset main view and clear pin state on permanent deletion**: Permanently deleting the currently open or pinned session—from the sidebar, Archived Sessions single/batch actions, orphan subagent cleanup, or unassociated-directory cleanup—now cleanly resets the main view back to a fresh session without leaving a bare `sessionId` title, and prunes deleted session IDs from `pinnedSessionIds` persistence (#135).
+
 ## [1.6.0] - 2026-12-07
 
 ### Features
