@@ -1,9 +1,11 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { Session, SessionHeader, SessionEvent } from "@deepseek-ai/dsh-session";
+import type { SessionData } from "@deepseek-ai/dsh-session-data";
+import type { Session as StoreSession } from "@deepseek-ai/dsh-session-store";
 import type { WorkspaceRegistry, WorkspaceRecord, WorkspaceDomainState } from "@deepseek-ai/dsh-workspace";
-import type { CheckpointRecord } from "@deepseek-ai/dsh-session-projection-cache";
 import type { KvTable } from "@deepseek-ai/dsh-storage-domain";
 import type { TypertContribution } from "@deepseek-ai/dsh-typert-registry";
+import type { CacheRows, CacheSnapshot } from "./cache-rebuild.js";
 
 /** 旧宿主使用普通字符串 ID；只在经现有 schema 校验的兼容边界消除新版本品牌。 */
 export type Header = Omit<SessionHeader, "id"> & { id: string; header?: Header };
@@ -30,15 +32,25 @@ export interface SessionsCompat {
   enter(session: Session): () => void;
   announce(session: Session): void;
 }
+/** 0.3.0 官方投影缓存：checkpoint 行读回 + write(session) 持久化，旧读取/表访问面已移除。 */
 interface CacheCompat {
-  cachedSnapshot(meta: Header): { asOfSeq: number; values: object } | undefined;
-  coldSnapshot(meta: Header, inheritedEventCount: number, events: SessionEvent[]): { asOfSeq: number; values: object };
-  requireTable(): Pick<KvTable<string, CheckpointRecord>, "delete">;
+  checkpointRowsForHeader?(meta: Header): CacheRows | undefined;
+  write?(session: StoreSession): Promise<void>;
+  /** 0.2 兼容：旧宿主仍暴露 requireTable().delete() / cachedSnapshot / coldSnapshot。 */
+  requireTable?(): Pick<KvTable<string, unknown>, "delete">;
+  cachedSnapshot?(meta: Header): { values: object } | undefined;
+  coldSnapshot?(meta: Header, inheritedEventCount: number, events: SessionEvent[]): Promise<unknown>;
+}
+interface SessionDataCompat {
+  open(id: string, options: { mode: "write" }): Promise<SessionData>;
+  getStatesFromCache(header: Header): CacheSnapshot | undefined;
 }
 interface HostServices {
   sessions: SessionsCompat;
   sessionPersistence: PersistenceCompat;
   sessionProjectionCache: CacheCompat;
+  sessionData: SessionDataCompat;
+  storageDomain?: { get(name: string): { table(name: string): Pick<KvTable<string, unknown>, "delete"> } | undefined };
   spillStore: { root?: string };
   typert: { register(value: TypertContribution): unknown };
 }

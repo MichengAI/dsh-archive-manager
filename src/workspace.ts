@@ -11,6 +11,7 @@ import type { Schema } from "./contracts.js";
 import type { TypertGatewayBinding } from "@deepseek-ai/dsh-typert-protocol";
 type BatchTarget = { scope: "all" | "ungrouped" } | { scope: "workspace"; workspaceId: string } | { scope: "sessions"; sessionIds: string[] };
 import { discoveryInvocations, searchInputSchema, previewInputSchema, extractConversation, findContentMatch, previewConversation } from "./archive-discovery.js";
+import { realpathSync } from "node:fs";
 import { lstat, readdir, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, parse, resolve } from "node:path";
 import { WorkspaceRegistry } from "@deepseek-ai/dsh-workspace";
@@ -50,6 +51,20 @@ function isJsonlPersistence(persistence: PersistenceCompat) {
 		persistence.name === "sessionPersistence" ||
 		persistence.constructor?.name === "JsonlSessionPersistence"
 	);
+}
+
+/** 0.3.0 的 requireTable() 已私有；删除走官方 storageDomain 的会话表，旧宿主仍可用 requireTable()。 */
+async function deleteProjectionCacheRow(ctx: HostContext, sessionId: string): Promise<void> {
+	const projCache = ctx.get("sessionProjectionCache");
+	if (projCache === undefined) return;
+	const table = typeof ctx.storageDomain?.get === "function"
+		? ctx.storageDomain.get("session_projcache")?.table("sessions")
+		: undefined;
+	if (table !== undefined) {
+		await table.delete(sessionId);
+		return;
+	}
+	if (typeof projCache.requireTable === "function") await projCache.requireTable().delete(sessionId);
 }
 
 /**
@@ -101,7 +116,13 @@ function jsonlSessionDirectory(persistence: PersistenceCompat, header: Header, l
 		project = `--${readable.slice(0, 251)}--`;
 	}
 	const directory = join(resolve(root), project, segment);
-	if (location.path !== join(directory, basename(location.path))) return;
+	// macOS temp roots are reached through /var -> /private/var. The official
+	// backend may store either spelling; compare canonical forms so a relocated
+	// cwd never hides an otherwise verified session directory.
+	const canonical = (value: string) => {
+		try { return realpathSync.native(value); } catch { return value; }
+	};
+	if (canonical(location.path) !== canonical(join(directory, basename(location.path)))) return;
 	return directory;
 }
 
@@ -747,11 +768,8 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 				}
 				if (await this.sessionArtifactMissing(sessionId)) {
 					this.forgetIndexedSession(sessionId);
-					const projCache = this.ctx.get("sessionProjectionCache");
-					if (projCache !== undefined) {
-						try { await projCache.requireTable().delete(sessionId); }
-						catch (e) { this.ctx.logger.warn(`archive-manager: cleanup projection cache for missing session "${sessionId}" failed: ${String(e)}`); }
-					}
+					try { await deleteProjectionCacheRow(this.ctx, sessionId); }
+					catch (e) { this.ctx.logger.warn(`archive-manager: cleanup projection cache for missing session "${sessionId}" failed: ${String(e)}`); }
 					continue;
 				}
 				kept.push(sessionId);
@@ -791,7 +809,14 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	}
 	/** 检测仅读取头部与官方缓存，不读取会话正文。 */
 	usableSessionListCache(header: Header) {
-		const snapshot = this.ctx.get("sessionProjectionCache")?.cachedSnapshot(header);
+		const projCache = this.ctx.get("sessionProjectionCache");
+		if (projCache === undefined) return false;
+		if (typeof projCache.checkpointRowsForHeader === "function") {
+			const rows = projCache.checkpointRowsForHeader(header);
+			return rows !== undefined && Object.hasOwn(rows, "title");
+		}
+		// 旧宿主兼容：0.2 的 cachedSnapshot 直接返回展开视图。
+		const snapshot = (projCache as unknown as { cachedSnapshot?(header: Header): { values: object } | undefined }).cachedSnapshot?.(header);
 		return snapshot !== undefined && Object.hasOwn(snapshot.values, "title");
 	}
 	async diagnoseSessionCaches(): Promise<CacheDiagnosis> {
@@ -890,7 +915,8 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 						result.skippedSessionIds.push(item.sessionId); return;
 					}
 					stage = "save";
-					await confirmColdCacheWrite(cache, source);
+					const sessionData = this.ctx.get("sessionData");
+					await confirmColdCacheWrite({ sessionProjectionCache: cache, sessionData }, source);
 					result.rebuiltSessionIds.push(item.sessionId);
 				} catch (error) { result.failures.push({ sessionId: item.sessionId, stage, message: errorMessage(error).slice(0, 500) }); }
 			});
@@ -969,8 +995,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	}
 	/** 删除未知会话遗留的投影行、spill、工作区记账和归档标记。 */
 	async cleanupUnknownArchivedSession(sessionId: string) {
-		const projCache = this.ctx.get("sessionProjectionCache");
-		if (projCache !== void 0) await projCache.requireTable().delete(sessionId);
+		await deleteProjectionCacheRow(this.ctx, sessionId);
 		await this.cleanSpill(sessionId);
 		await this.removeFromWorkspaceAccounts(sessionId);
 		await this.removeSessionMarkers(sessionId);
@@ -1045,8 +1070,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			}
 		} else if (sessions !== void 0)
 			await this.publishColdSessionRemoval(sessionId, sessions);
-		const projCache = this.ctx.get("sessionProjectionCache");
-		if (projCache !== void 0) await projCache.requireTable().delete(sessionId);
+		await deleteProjectionCacheRow(this.ctx, sessionId);
 		const deletedDescendantIds = await this.deleteDescendants(sessionId, descendantHeaders);
 		await this.cleanSpill(sessionId);
 		await this.removeTranscriptDirectory(sessionId);
@@ -1617,8 +1641,13 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 				groupsMap.set(info.canonicalKey, group);
 			}
 
-			const snapshot = typeof projCache?.cachedSnapshot === "function" ? projCache.cachedSnapshot(header) : undefined;
-			const rawMeta = (snapshot?.values as Record<string, unknown> | undefined)?.sessionListMetadata;
+			let rawMeta: unknown;
+			if (typeof projCache?.checkpointRowsForHeader === "function") {
+				rawMeta = projCache.checkpointRowsForHeader(header)?.sessionListMetadata?.val;
+			} else {
+				const snapshot = (projCache as unknown as { cachedSnapshot?(header: Header): { values: Record<string, unknown> } | undefined } | undefined)?.cachedSnapshot?.(header);
+				rawMeta = snapshot?.values?.sessionListMetadata;
+			}
 			const isBlank = typeof rawMeta === "object" && rawMeta !== null && !Array.isArray(rawMeta) && (rawMeta as Record<string, unknown>).blank === true;
 			const isHidden = header.origin === "subagent" || header.origin === "side" || isBlank;
 			if (isHidden) group.hiddenCount += 1;
