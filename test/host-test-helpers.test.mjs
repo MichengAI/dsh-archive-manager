@@ -17,6 +17,7 @@ test("hasSessionDataSplit 精确识别 0.2.3-alpha.4+ 及未来版本的 session
 	assert.equal(hasSessionDataSplit("0.2.3-rc.1"), true);
 	assert.equal(hasSessionDataSplit("0.2.3"), true);
 	assert.equal(hasSessionDataSplit("0.2.4-alpha.1"), true);
+	assert.equal(hasSessionDataSplit("0.3.0-rc.1"), true);
 	assert.equal(hasSessionDataSplit("0.3.0"), true);
 	assert.equal(hasSessionDataSplit("1.0.0"), true);
 

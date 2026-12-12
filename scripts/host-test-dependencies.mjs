@@ -1,5 +1,5 @@
 // 同代宿主的依赖范围允许后续版本；隔离验收固定传递依赖，避免宿主混版。
-// 覆盖仍支持的 0.2.2 RC 及 0.2.3。
+// 覆盖当前支持的 0.3.0 代际。
 export function cordisTestDependencies(cordisVersion) {
 	const bundles = {
 		"4.1.0": {
@@ -38,6 +38,15 @@ export function cordisTestDependencies(cordisVersion) {
 			"@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.3",
 			"@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.3",
 		},
+		"4.2.0": {
+			"@deepseek-ai/cordis": "4.2.0",
+			"@deepseek-ai/schemastery": "3.20.0",
+			"@deepseek-ai/cordis-plugin-group": "1.2.0",
+			"@deepseek-ai/cordis-plugin-hmr": "1.2.0",
+			"@deepseek-ai/cordis-plugin-include": "1.2.0",
+			"@deepseek-ai/cordis-plugin-loader": "1.2.0",
+			"@deepseek-ai/cordis-plugin-timer": "1.3.0",
+		},
 	};
 	const bundle = bundles[cordisVersion];
 	if (!bundle) {
@@ -67,26 +76,15 @@ export function hasSessionDataSplit(version) {
 }
 
 export function hostTestOverrides(version) {
-	// 支持范围：0.2.2 的全部 RC（0.2.2-rc.1 ～ 0.2.2-rc.5）与 0.2.3。
-	const supported = [
-		"0.2.2-rc.1",
-		"0.2.2-rc.2",
-		"0.2.2-rc.3",
-		"0.2.2-rc.4",
-		"0.2.2-rc.5",
-		"0.2.3-alpha.1",
-		"0.2.3-alpha.2",
-		"0.2.3-alpha.3",
-		"0.2.3-alpha.4",
-	];
+	// 支持范围：0.3.0 代际（自 0.3.0-rc.1 起）。
+	const supported = ["0.3.0-rc.1"];
 	if (!supported.includes(version)) return {};
 	const split = hasSessionDataSplit(version);
 	const names = [
 		"agent", "api-gateway", "brand", "client-connection", "client-locale", "client-store",
 		"client-ui-conversation", "client-ui-primitives", "client-ui-sidebar", "client-ui-slots", "client-ui-workspace",
-		...(version.startsWith("0.2.3") ? [] : ["code-runtime"]),
 		"compaction", "credentials", "deque",
-		...(version !== "0.2.2-rc.1" ? ["error"] : []),
+		"error",
 		"host-webserver",
 		"llm",
 		"sandbox", "sandbox-policy", "scope", "session",
