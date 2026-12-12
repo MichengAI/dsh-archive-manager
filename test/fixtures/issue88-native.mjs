@@ -20,6 +20,8 @@ const { JsonStorageBackend } = await import('@deepseek-ai/dsh-storage-json');
 const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection');
 const { titleProjectionDefinition } = await import('@deepseek-ai/dsh-session-title');
 const { SessionProjectionCache, projectionCacheDomainSpec } = await import('@deepseek-ai/dsh-session-projection-cache');
+const hasProjectionV2 = typeof SessionProjectionCache.prototype.coldSnapshot !== 'function';
+const persistedDataPkg = hasProjectionV2 ? await import('@deepseek-ai/dsh-session-data-persisted') : null;
 const { ArchiveWorkspaceRegistry } = await import('../../lib/workspace.js');
 const hooks = process.platform === 'win32' ? registerHooks({ resolve(specifier, context, next) {
   if (specifier === 'fs-ext') return { url: "data:text/javascript,export function flock(){throw Error('Windows must not use POSIX flock')}", shortCircuit: true };
@@ -28,6 +30,9 @@ const hooks = process.platform === 'win32' ? registerHooks({ resolve(specifier, 
 let jsonl;
 try { jsonl = await import('@deepseek-ai/dsh-session-persistence-jsonl'); } finally { hooks?.deregister(); }
 const deferred = () => { let resolve; const promise = new Promise(r => resolve = r); return { promise, resolve }; };
+const readCachedSnapshot = (f, header) => typeof f.cache.cachedSnapshot === 'function'
+  ? f.cache.cachedSnapshot(header)
+  : f.projections.getProjectionsFromCache(header);
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'issue88-native-'));
   const ctx = new Context();
@@ -35,6 +40,7 @@ async function setup(t) {
   ctx.provide('storage', { backend: { get: () => backend } });
   const domains = new DomainFacility(ctx, { backend: 'json' }); ctx.provide('storageDomain', domains);
   const sessions = new SessionStore(ctx);
+  if (persistedDataPkg) new persistedDataPkg.PersistedSessionDataService(ctx);
   const projections = new SessionProjectionRegistry(ctx); projections.register(titleProjectionDefinition);
   const cache = new SessionProjectionCache(ctx, { writeEveryEvents: 200, writeIntervalMs: 5000 }); await cache[Service.init]();
   let persistence;
@@ -47,7 +53,8 @@ async function setup(t) {
     const prepared = sessionDataPkg
       ? sessions.prepare(
           new sessionDataPkg.ArraySessionData(
-            sessionPkg.checkSessionLog('issue88-cold', sessionPkg.buildSessionHeader('issue88-cold', { createdAt }), undefined, undefined, 'snapshot')
+            sessionPkg.checkSessionLog('issue88-cold', sessionPkg.buildSessionHeader('issue88-cold', { createdAt }), undefined, undefined, 'snapshot'),
+            ctx.get('sessionData')
           ),
           { mode: 'create' }
         )
@@ -77,7 +84,7 @@ test('Issue88: real cold service path persists official JSON and survives close/
   assert.equal(listings, 0, '真实宿主重建不得全库枚举');
   assert.equal(stats, 2, '真实宿主必须在读前后定向确认生命周期');
   assert.deepEqual(result, { rebuiltSessionIds: [header.id], skippedSessionIds: [], failures: [] });
-  assert.equal(f.cache.cachedSnapshot(header).values.title, 'Issue88 synthetic title');
+  assert.equal(readCachedSnapshot(f, header).values.title, 'Issue88 synthetic title');
   assert.equal(JSON.stringify(f.registry.requireState()), before);
   assert.equal(f.sessions.get(header.id), undefined);
   await access(join(f.root, 'storage', 'session_projcache', 'sessions', header.id + '.json'));
@@ -123,8 +130,8 @@ for (const point of ['before-read', 'during-read', 'during-save', 'after-timeout
     assert.deepEqual(stale.skippedSessionIds, [header.id]);
     const next = await f.registry.diagnoseSessionCaches(); assert.equal(next.count, 1);
     assert.equal((await f.registry.rebuildSessionCaches({ items: next.items })).rebuiltSessionIds.length, 1);
-    assert.equal(f.cache.cachedSnapshot(fresh).values.title, null);
-    assert.equal(f.cache.cachedSnapshot(header), undefined, 'old lifecycle never accepted');
+    assert.equal(readCachedSnapshot(f, fresh).values.title, null);
+    assert.equal(readCachedSnapshot(f, header), undefined, 'old lifecycle never accepted');
   });
 }
 
@@ -139,5 +146,5 @@ test('Issue88: activity appearing during real read closes reader, never writes o
     reader.close = async () => { await close(); closed = true; }; return reader; };
   const result = await f.registry.rebuildSessionCaches({ items: diagnosis.items });
   assert.deepEqual(result.skippedSessionIds, [header.id]); assert.equal(closed, true);
-  assert.equal(f.cache.cachedSnapshot(header), undefined); assert.equal(f.sessions.get(header.id), undefined);
+  assert.equal(readCachedSnapshot(f, header), undefined); assert.equal(f.sessions.get(header.id), undefined);
 });

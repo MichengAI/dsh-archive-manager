@@ -741,3 +741,59 @@ test("会话跨工作区物理迁移：目标挂接失败且来源重挂受阻�
 		await rm(tempDir, { recursive: true, force: true }).catch(() => {});
 	}
 });
+
+test("moveSessionToWorkspace 在 0.3.0+ 无 coldSnapshot 时经 sessionData.open + cache.write 刷新官方投影缓存", async () => {
+	const attached = [];
+	const detached = [];
+	const ws1 = {
+		id: "ws-1",
+		path: "D:\\shared-path",
+		sessionIds: ["s-v3"],
+		async detachSession(id) { detached.push(id); this.sessionIds = this.sessionIds.filter(x => x !== id); },
+	};
+	const ws2 = {
+		id: "ws-2",
+		path: "D:\\shared-path",
+		sessionIds: [],
+		async attachSession(id) { attached.push(id); this.sessionIds.push(id); },
+	};
+	const header = { id: "s-v3", cwd: "D:\\shared-path", version: 4, createdAt: 42, isSeeded: false };
+	const openCalls = [];
+	const writeCalls = [];
+	const fakeData = { header, inheritedEventCount: 0, readEvents: async () => [] };
+	const ctx = {
+		workspaceRegistry: {
+			list: () => [ws1, ws2],
+			readSessionHeader: async () => header,
+			sessionPaths: new Map([["s-v3", "D:\\shared-path"]]),
+			headers: new Map([["s-v3", header]]),
+		},
+		sessionData: {
+			async open(id, options) {
+				openCalls.push([id, options]);
+				return fakeData;
+			},
+		},
+		sessionProjectionCache: {
+			async write(sessionLike) {
+				writeCalls.push(sessionLike);
+				assert.equal(sessionLike.id, "s-v3");
+				assert.equal(sessionLike.header, header);
+				assert.equal(sessionLike.inheritedEventCount, 0);
+				assert.equal(sessionLike.readonlyView(), fakeData);
+			},
+		},
+		sessions: { get: () => undefined },
+		sessionPersistence: {
+			open: async () => ({ async close() {} }),
+		},
+	};
+
+	const res = await moveSessionToWorkspace(ctx, "s-v3", "ws-2");
+	assert.equal(res.ok, true);
+	assert.equal(res.moved, true);
+	assert.deepEqual(detached, ["s-v3"]);
+	assert.deepEqual(attached, ["s-v3"]);
+	assert.deepEqual(openCalls, [["s-v3", { mode: "read" }]]);
+	assert.equal(writeCalls.length, 1);
+});

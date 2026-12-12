@@ -21,7 +21,7 @@ function prepareSession(sessions, id, options = {}) {
 	if (!sessionDataPkg) return sessions.prepare(id, options);
 	const header = sessionPkg.buildSessionHeader(id, options.meta);
 	const log = sessionPkg.checkSessionLog(id, header, options.seed, options.inheritedEventCount, "snapshot");
-	const data = new sessionDataPkg.ArraySessionData(log);
+	const data = new sessionDataPkg.ArraySessionData(log, sessions.ctx?.get?.("sessionData"));
 	return sessions.prepare(data, { mode: "create" });
 }
 const { SessionPersistence } = await import(
@@ -31,6 +31,16 @@ const { SessionQueryEngine } = await import("@deepseek-ai/dsh-session-query");
 const { SessionProjectionCache } = await import(
 	"@deepseek-ai/dsh-session-projection-cache"
 );
+const hasProjectionV2 = typeof SessionProjectionCache.prototype.coldSnapshot !== "function";
+const persistedDataPkg = hasProjectionV2
+	? await import("@deepseek-ai/dsh-session-data-persisted")
+	: null;
+const projectionPkg = hasProjectionV2
+	? await import("@deepseek-ai/dsh-session-projection")
+	: null;
+const titlePkg = hasProjectionV2
+	? await import("@deepseek-ai/dsh-session-title")
+	: null;
 const { ArchiveWorkspaceRegistry } = await import("../../lib/workspace.js");
 
 assert.equal(
@@ -88,6 +98,16 @@ async function setup(t, compression = "none") {
 		root: join(root, "sessions"),
 		compression,
 	});
+	const sessionData = persistedDataPkg
+		? new persistedDataPkg.PersistedSessionDataService(ctx)
+		: undefined;
+	const projections = projectionPkg
+		? (() => {
+			const registryInstance = new projectionPkg.SessionProjectionRegistry(ctx);
+			registryInstance.register(titlePkg.titleProjectionDefinition);
+			return registryInstance;
+		})()
+		: undefined;
 	const records = new Map();
 	const state = { initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] };
 	const table = {
@@ -136,6 +156,8 @@ async function setup(t, compression = "none") {
 		cwd,
 		ctx,
 		sessions,
+		sessionData,
+		projections,
 		persistence,
 		registry,
 		query,
@@ -342,7 +364,15 @@ for (const { previousCache, seeded } of ["缺失", "无版本", "旧代际"].fla
 			calls.push("read");
 			return read.apply(this, args);
 		};
-		cache.cachedSnapshot = () => { calls.push("cachedSnapshot"); return undefined; };
+		if (typeof cache.cachedSnapshot === "function") {
+			cache.cachedSnapshot = () => { calls.push("cachedSnapshot"); return undefined; };
+		}
+		if (env.projections) {
+			env.projections.getProjectionsFromCache = () => { calls.push("getProjectionsFromCache"); return undefined; };
+		}
+		if (env.sessionData) {
+			env.sessionData.open = async () => { calls.push("sessionData.open"); throw new Error("unexpected read"); };
+		}
 		for (let attempt = 0; attempt < 2; attempt += 1) {
 			assert.deepEqual(await env.registry.archivedSessionMetadata(), {
 				items: [{ sessionId: session.id, createdAt: session.header.createdAt }],

@@ -31,9 +31,11 @@ const sessionDataPkg = sessionPkg.SessionStore
 	: await import("@deepseek-ai/dsh-session-data");
 const { SessionProjectionRegistry } = await import("@deepseek-ai/dsh-session-projection");
 const { titleProjectionDefinition } = await import("@deepseek-ai/dsh-session-title");
-const { DomainFacility } = await import("@deepseek-ai/dsh-storage-domain");
-const { JsonStorageBackend } = await import("@deepseek-ai/dsh-storage-json");
-const { SessionProjectionCache, projectionCacheDomainSpec } = await import("@deepseek-ai/dsh-session-projection-cache");
+const { DomainFacility } = await import('@deepseek-ai/dsh-storage-domain');
+const { JsonStorageBackend } = await import('@deepseek-ai/dsh-storage-json');
+const { SessionProjectionCache, projectionCacheDomainSpec } = await import('@deepseek-ai/dsh-session-projection-cache');
+const hasProjectionV2 = typeof SessionProjectionCache.prototype.coldSnapshot !== 'function';
+const persistedDataPkg = hasProjectionV2 ? await import('@deepseek-ai/dsh-session-data-persisted') : null;
 
 for (const hasTitle of [true, false]) {
 	test(`不迁移历史缓存，官方恢复${hasTitle ? "有标题" : "空白"}会话后重建并持久化缓存`, async (t) => {
@@ -44,6 +46,7 @@ for (const hasTitle of [true, false]) {
 		const domains = new DomainFacility(ctx, { backend: "json" });
 		ctx.provide("storageDomain", domains);
 		const sessions = new SessionStore(ctx);
+		const sessionData = persistedDataPkg ? new persistedDataPkg.PersistedSessionDataService(ctx) : undefined;
 		const projections = new SessionProjectionRegistry(ctx);
 		projections.register(titleProjectionDefinition);
 		t.after(async () => {
@@ -62,15 +65,18 @@ for (const hasTitle of [true, false]) {
 		}
 		const cache = new SessionProjectionCache(ctx, { writeEveryEvents: 200, writeIntervalMs: 5000 });
 		await cache[Service.init]();
+		const readSnapshot = (header) => typeof cache.cachedSnapshot === "function"
+			? cache.cachedSnapshot(header)
+			: projections.getProjectionsFromCache(header);
 		const id = "native-rebuild";
 		const header = { id, version: 4, createdAt: 42, isSeeded: false };
-		assert.equal(cache.cachedSnapshot(header), undefined);
+		assert.equal(readSnapshot(header), undefined);
 		const events = hasTitle ? [{ type: "session/title", seq: 0, time: 43, data: {
 			title: "会话日志中的标题", messageSeqs: [], source: { kind: "user" },
 		} }] : [];
 		let session;
 		if (sessionDataPkg) {
-			const data = new sessionDataPkg.ArraySessionData(sessionPkg.checkSessionLog(id, header, events, 0, "snapshot"));
+			const data = new sessionDataPkg.ArraySessionData(sessionPkg.checkSessionLog(id, header, events, 0, "snapshot"), sessionData);
 			session = sessions.prepare(data, { mode: "create" });
 			sessions.enter(session);
 			sessions.announce(session);
@@ -78,12 +84,15 @@ for (const hasTitle of [true, false]) {
 			session = sessions.create(id, { seed: events, meta: header, inheritedEventCount: 0 });
 		}
 		const expected = hasTitle ? "会话日志中的标题" : null;
-		assert.equal(projections.snapshot(session).values.title, expected);
+		const liveSnapshot = typeof projections.getProjections === "function"
+			? projections.getProjections(session)
+			: projections.snapshot(session);
+		assert.equal(liveSnapshot.values.title, expected);
 		// session/created 触发官方异步落盘；等待该原生路径，不主动调用 cache.put/write。
 		// 等宿主自己的异步路径完成：指数退避 + 总预算，超时把实际观测值带出来，避免只报「没等到」。
 		await waitFor(
-			() => cache.cachedSnapshot(header)?.values.title === expected,
-			() => `官方会话创建事件未重建缓存，实际快照: ${JSON.stringify(cache.cachedSnapshot(header))}`
+			() => readSnapshot(header)?.values.title === expected,
+			() => `官方会话创建事件未重建缓存，实际快照: ${JSON.stringify(readSnapshot(header))}`
 		);
 		const officialFile = join(root, projectionCacheDomainSpec.name, "sessions", `${id}.json`);
 		let document;

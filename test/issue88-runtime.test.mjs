@@ -275,3 +275,70 @@ test('Issue88 malformed and oversized batches are rejected before reading', asyn
   }
   assert.deepEqual(f.reads, []);
 });
+
+test('Issue88 0.3.0+ sessionProjections/sessionData/cache.write 路径与 rewind 资格校验', async () => {
+  const rows = [
+    header('rewind-1', { origin: 'rewind' }),
+    header('side-1', { origin: 'side' }),
+    header('sub-1', { origin: 'subagent', parentSession: 'rewind-1' }),
+  ];
+  let tail = Promise.resolve();
+  const opened = [];
+  const written = [];
+  const cacheRows = new Map();
+  const state = { workspaceIds: ['w'], archivedSessionIds: ['rewind-1', 'side-1', 'sub-1'] };
+  const projections = {
+    getProjectionsFromCache: meta => cacheRows.get(meta.id),
+  };
+  const cache = {
+    checkpointRowsForHeader: meta => cacheRows.get(meta.id),
+    async write(sessionLike) {
+      written.push(sessionLike.id);
+      const data = sessionLike.readonlyView();
+      assert.equal(typeof data.readEvents, 'function');
+      cacheRows.set(sessionLike.id, { asOfSeq: -1, values: { title: 'Rewind title' } });
+    },
+  };
+  const sessionData = {
+    async open(id, opts) {
+      opened.push([id, opts.mode]);
+      const found = rows.find(h => h.id === id);
+      return {
+        header: found,
+        inheritedEventCount: 0,
+        async readEvents() { return []; },
+      };
+    },
+  };
+  const services = {
+    sessions: { get: () => undefined },
+    sessionProjectionCache: cache,
+    sessionProjections: projections,
+    sessionData,
+  };
+  const ctx = {
+    get: name => services[name],
+    sessionPersistence: {
+      stat: async id => { const found = rows.find(h => h.id === id); return found ? { header: found } : undefined; },
+    },
+    waterfall: async (_event, _input, next) => next(),
+    logger: { warn() {} },
+  };
+  const registry = Object.create(ArchiveWorkspaceRegistry.prototype);
+  Object.assign(registry, {
+    ctx,
+    requireState: () => state,
+    requireTable: () => ({ get: () => ({ sessionIds: [] }) }),
+    listStoredHeaders: async () => [...rows],
+    enqueueOperation: operation => { const result = tail.then(operation); tail = result.catch(() => {}); return result; },
+  });
+
+  const diagnosis = await registry.diagnoseSessionCaches();
+  assert.deepEqual(diagnosis.items.map(v => v.sessionId), ['rewind-1']);
+  assert.deepEqual(opened, []);
+  const result = await registry.rebuildSessionCaches({ items: diagnosis.items });
+  assert.deepEqual(result, { rebuiltSessionIds: ['rewind-1'], skippedSessionIds: [], failures: [] });
+  assert.deepEqual(opened, [['rewind-1', 'read']]);
+  assert.deepEqual(written, ['rewind-1']);
+  assert.equal((await registry.diagnoseSessionCaches()).count, 0);
+});

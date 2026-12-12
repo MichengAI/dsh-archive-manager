@@ -3894,14 +3894,14 @@ export function startArchiveClient(require: HostRequire) {
 		function finiteActivityTime(updatedAt: unknown): number {
 			return typeof updatedAt === "number" && Number.isFinite(updatedAt) ? updatedAt : 0;
 		}
-		/** 与侧栏主路径保持一致：只接收未命中过、未归档且非空白的非附属普通会话。 */
+		/** 与侧栏主路径保持一致：只接收未命中过、未归档且非空白的普通或 rewind 会话。 */
 		function isEligibleSidebarCandidate(
 			row: SidebarCandidateRow,
 			id: string,
 			seen: ReadonlySet<string>,
 			archived: ReadonlySet<string>
 		): boolean {
-			return !seen.has(id) && !archived.has(id) && row !== void 0 && !row.blank && !row.origin;
+			return !seen.has(id) && !archived.has(id) && row !== void 0 && !row.blank && (!row.origin || row.origin === "rewind");
 		}
 		/** 为单批次请求叠加剩余预算超时与 AbortSignal 竞态，防止慢批次或已取消请求拖慢搜索框。 */
 		function awaitSearchBatchWithBudget<T>(

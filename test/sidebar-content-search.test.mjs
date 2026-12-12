@@ -213,6 +213,30 @@ test("白名单过滤：origin 为 side 或未知扩展值不参与补充与合�
 	dispose();
 });
 
+test("白名单包含 origin=rewind 的普通分叉会话，仍排除 side", async () => {
+	const { ctx, sessions, calls } = makeContext({
+		sessionSnapshot: {
+			ids: ["native-1", "rewind-1", "side-1"],
+			byId: {
+				"native-1": { sessionId: "native-1" },
+				"rewind-1": { sessionId: "rewind-1", origin: "rewind" },
+				"side-1": { sessionId: "side-1", origin: "side" }
+			}
+		},
+		hits: [
+			{ sessionId: "rewind-1", snippet: "rewind hit" },
+			{ sessionId: "side-1", snippet: "side hit" }
+		]
+	});
+	const dispose = t.extendSidebarContentSearch(ctx);
+	const result = await sessions.search("侧边栏");
+	assert.deepEqual(result.value.items.map((item) => item.sessionId), ["native-1", "rewind-1"]);
+	const scanned = calls.batches.flat();
+	assert.ok(scanned.includes("rewind-1"), "origin=rewind 会话应参与检索");
+	assert.ok(!scanned.includes("side-1"), "origin=side 会话不应被检索");
+	dispose();
+});
+
 test("补充命中超出 limit 时截断并保留 hasMore: true", async () => {
 	const { ctx, sessions } = makeContext({
 		limit: 3,

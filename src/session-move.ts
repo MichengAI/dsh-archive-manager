@@ -49,6 +49,10 @@ export interface SessionMoveContext {
 	};
 	sessionProjectionCache?: {
 		coldSnapshot?(sessionId: string): Promise<unknown>;
+		write?(session: { id: string; header: unknown; inheritedEventCount: number; readonlyView(): unknown }): Promise<void>;
+	};
+	sessionData?: {
+		open?(id: string, options: { mode: "read" }): Promise<{ header: unknown; inheritedEventCount?: number }>;
 	};
 	sessions?: {
 		get?(sessionId: string): { running?: boolean; status?: string } | undefined;
@@ -98,6 +102,53 @@ function restoreInvalidSessionState(entry?: unknown, id?: string, state?: unknow
 		e.set(id, state);
 	} else if (typeof e.add === "function") {
 		e.add(id);
+	}
+}
+
+/**
+ * 移动后刷新投影缓存：兼容 0.2.x 的 coldSnapshot 与 0.3.0+ 的 sessionData.open(mode:'read') + cache.write。
+ */
+async function refreshMovedSessionCache(
+	ctx: SessionMoveContext,
+	sessionId: string,
+	fallbackHeader: unknown
+): Promise<void> {
+	const cache = ctx.sessionProjectionCache;
+	if (!cache) return;
+	const persistence = ctx.sessionPersistence;
+	try {
+		if (typeof cache.coldSnapshot === "function") {
+			if (cache.coldSnapshot.length === 1) {
+				await cache.coldSnapshot(sessionId);
+			} else if (persistence && typeof persistence.open === "function") {
+				const readHandle = await persistence.open(sessionId, "read");
+				try {
+					const { events } = typeof readHandle.read === "function" ? await readHandle.read(0) : { events: [] };
+					const coldMeta = readHandle.header ?? fallbackHeader;
+					const inherited = (readHandle as unknown as { inheritedEventCount?: number }).inheritedEventCount ?? 0;
+					await (cache.coldSnapshot as unknown as (m: unknown, c: number, ev: unknown[]) => Promise<unknown>)(
+						coldMeta,
+						inherited,
+						events ?? []
+					);
+				} finally {
+					await readHandle.close();
+				}
+			}
+			return;
+		}
+		if (typeof cache.write === "function" && typeof ctx.sessionData?.open === "function") {
+			const data = await ctx.sessionData.open(sessionId, { mode: "read" });
+			const coldMeta = data.header ?? fallbackHeader;
+			await cache.write({
+				id: sessionId,
+				header: coldMeta,
+				inheritedEventCount: data.inheritedEventCount ?? 0,
+				readonlyView: () => data,
+			});
+		}
+	} catch (err) {
+		ctx.logger?.warn?.(`archive-manager: post-move projection cache refresh failed: ${String(err)}`);
 	}
 }
 
@@ -298,29 +349,7 @@ export async function moveSessionToWorkspace(
 		}
 		registry.sessionPaths?.set(cleanSessionId, targetPath);
 
-		if (ctx.sessionProjectionCache && typeof ctx.sessionProjectionCache.coldSnapshot === "function") {
-			try {
-				if (ctx.sessionProjectionCache.coldSnapshot.length === 1) {
-					await ctx.sessionProjectionCache.coldSnapshot(cleanSessionId);
-				} else if (persistence && typeof persistence.open === "function") {
-					const readHandle = await persistence.open(cleanSessionId, "read");
-					try {
-						const { events } = typeof readHandle.read === "function" ? await readHandle.read(0) : { events: [] };
-						const coldMeta = readHandle.header ?? header;
-						const inherited = (readHandle as unknown as { inheritedEventCount?: number }).inheritedEventCount ?? 0;
-						await (ctx.sessionProjectionCache.coldSnapshot as unknown as (m: unknown, c: number, ev: unknown[]) => Promise<unknown>)(
-							coldMeta,
-							inherited,
-							events ?? []
-						);
-					} finally {
-						await readHandle.close();
-					}
-				}
-			} catch (err) {
-				ctx.logger?.warn?.(`archive-manager: post-move coldSnapshot failed: ${String(err)}`);
-			}
-		}
+		await refreshMovedSessionCache(ctx, cleanSessionId, header);
 
 		return {
 			ok: true,
@@ -440,29 +469,7 @@ export async function moveSessionToWorkspace(
 			await ws.detachSession(cleanSessionId);
 		}
 
-		if (ctx.sessionProjectionCache && typeof ctx.sessionProjectionCache.coldSnapshot === "function") {
-			try {
-				if (ctx.sessionProjectionCache.coldSnapshot.length === 1) {
-					await ctx.sessionProjectionCache.coldSnapshot(cleanSessionId);
-				} else if (persistence && typeof persistence.open === "function") {
-					const readHandle = await persistence.open(cleanSessionId, "read");
-					try {
-						const { events } = typeof readHandle.read === "function" ? await readHandle.read(0) : { events: [] };
-						const coldMeta = readHandle.header ?? targetHeader;
-						const inherited = (readHandle as unknown as { inheritedEventCount?: number }).inheritedEventCount ?? 0;
-						await (ctx.sessionProjectionCache.coldSnapshot as unknown as (m: unknown, c: number, ev: unknown[]) => Promise<unknown>)(
-							coldMeta,
-							inherited,
-							events ?? []
-						);
-					} finally {
-						await readHandle.close();
-					}
-				}
-			} catch (err) {
-				ctx.logger?.warn?.(`archive-manager: post-move coldSnapshot failed: ${String(err)}`);
-			}
-		}
+		await refreshMovedSessionCache(ctx, cleanSessionId, targetHeader);
 	} catch (error) {
 		const rollbackErrors: unknown[] = [];
 

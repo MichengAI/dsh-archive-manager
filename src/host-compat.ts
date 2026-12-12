@@ -30,15 +30,36 @@ export interface SessionsCompat {
   enter(session: Session): () => void;
   announce(session: Session): void;
 }
-interface CacheCompat {
-  cachedSnapshot(meta: Header): { asOfSeq: number; values: object } | undefined;
-  coldSnapshot(meta: Header, inheritedEventCount: number, events: SessionEvent[]): { asOfSeq: number; values: object };
+export interface CacheSnapshot { asOfSeq: number; values: object }
+export interface CacheCompat {
+  cachedSnapshot?(meta: Header): CacheSnapshot | undefined;
+  coldSnapshot?(meta: Header, inheritedEventCount: number, events: SessionEvent[]): CacheSnapshot;
+  checkpointRowsForHeader?(header: Header, options?: { acceptLowerFormatVersion?: boolean }): Record<string, { ver?: number; seq?: number; val?: unknown }> | undefined;
+  write?(session: Session): Promise<void>;
   requireTable(): Pick<KvTable<string, CheckpointRecord>, "delete">;
+}
+export interface SessionProjectionsCompat {
+  getProjectionsFromCache?(
+    header: Header,
+    keys?: readonly string[] | ReadonlySet<string>,
+    options?: { acceptLowerFormatVersion?: boolean },
+  ): CacheSnapshot | undefined;
+}
+export interface ReadonlySessionDataCompat {
+  header: Header;
+  inheritedEventCount: number;
+  persistedEventCount?: number;
+  getStates?(keys?: readonly string[]): unknown;
+}
+export interface SessionDataCompat {
+  open?(id: string, options: { mode: "read" }): Promise<ReadonlySessionDataCompat>;
 }
 interface HostServices {
   sessions: SessionsCompat;
   sessionPersistence: PersistenceCompat;
   sessionProjectionCache: CacheCompat;
+  sessionProjections: SessionProjectionsCompat | undefined;
+  sessionData: SessionDataCompat | undefined;
   spillStore: { root?: string };
   typert: { register(value: TypertContribution): unknown };
 }

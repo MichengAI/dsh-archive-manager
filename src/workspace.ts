@@ -1,11 +1,12 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { confirmColdCacheWrite } from "./cache-rebuild.js";
+import type { ColdCacheSource } from "./cache-rebuild.js";
 import { cacheIdentity, cacheRebuildInput, cacheRebuildInvocations } from "./cache-rebuild-contract.js";
 import type { CacheDiagnosis, CacheRebuildResult } from "./cache-rebuild-contract.js";
 import { symbols } from "@deepseek-ai/cordis";
 import type { Domain, DomainGlobalSpec } from "@deepseek-ai/dsh-storage-domain";
 import type { TypertContribution } from "@deepseek-ai/dsh-typert-registry";
-import type { Header, HostContext, PersistenceCompat, SessionsCompat, WorkspaceConstructor } from "./host-compat.js";
+import type { Header, HostContext, PersistenceCompat, SessionDataCompat, SessionsCompat, WorkspaceConstructor } from "./host-compat.js";
 import { record, errorMessage, errorCode } from "./contracts.js";
 import type { Schema } from "./contracts.js";
 import type { TypertGatewayBinding } from "@deepseek-ai/dsh-typert-protocol";
@@ -783,15 +784,28 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		return { items };
 	}
 	/** 只读句柄必须关闭，避免激活 Agent 或写入会话日志。 */
-	/** 普通冷会话（登记工作区、未分组及已归档）均支持重建，排除子代理、IM 通道、活跃及活动中会话。 */
+	/** 普通冷会话（含 rewind，不含子代理、支线对话、未知起源、IM 通道、活跃及活动中会话）均支持重建。 */
 	async cacheRebuildEligible(header: Header) {
-		if (header.origin !== undefined || isImSessionId(header.id) || this.ctx.get("sessions")?.get(header.id) !== undefined) return false;
+		if ((header.origin !== undefined && header.origin !== "rewind") || isImSessionId(header.id) || this.ctx.get("sessions")?.get(header.id) !== undefined) return false;
 		const activity = await this.ctx.waterfall("workspace/session-activity", { sessionId: header.id as never }, () => Promise.resolve([]));
 		return activity.length === 0 && this.ctx.get("sessions")?.get(header.id) === undefined;
 	}
+	/** 零 I/O 读取官方投影缓存：0.3.0+ 使用 sessionProjections.getProjectionsFromCache，0.2.x 回退 cachedSnapshot。 */
+	readCachedProjections(header: Header, keys?: readonly string[]) {
+		const projections = this.ctx.get("sessionProjections");
+		if (typeof projections?.getProjectionsFromCache === "function") {
+			try {
+				return projections.getProjectionsFromCache(header, keys);
+			} catch (error) {
+				this.ctx.logger?.warn?.(`archive-manager: 读取官方投影缓存失败，回退旧缓存接口: ${String(error)}`);
+			}
+		}
+		const cache = this.ctx.get("sessionProjectionCache");
+		return typeof cache?.cachedSnapshot === "function" ? cache.cachedSnapshot(header) : undefined;
+	}
 	/** 检测仅读取头部与官方缓存，不读取会话正文。 */
 	usableSessionListCache(header: Header) {
-		const snapshot = this.ctx.get("sessionProjectionCache")?.cachedSnapshot(header);
+		const snapshot = this.readCachedProjections(header, ["title"]);
 		return snapshot !== undefined && Object.hasOwn(snapshot.values, "title");
 	}
 	async diagnoseSessionCaches(): Promise<CacheDiagnosis> {
@@ -856,6 +870,10 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 				let stage: "lookup" | "read" | "save" = "lookup";
 				try {
 					const cache = this.ctx.get("sessionProjectionCache");
+					const sessionData = this.ctx.get("sessionData");
+					const projections = this.ctx.get("sessionProjections");
+					const hasColdSnapshot = typeof cache?.coldSnapshot === "function";
+					const hasWritePath = typeof cache?.write === "function" && typeof sessionData?.open === "function";
 					const readHeader = async () => {
 						const header = await this.readSessionHeaderDirect(item.sessionId);
 						if (header) return header;
@@ -864,16 +882,18 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 						if (missing) (result.missingSourceSessionIds ??= []).push(item.sessionId);
 						return undefined;
 					};
-					if (!cache) { stage = "save"; throw new Error("Official session projection cache is unavailable"); }
+					if (!cache || (!hasColdSnapshot && !hasWritePath)) { stage = "save"; throw new Error("Official session projection cache is unavailable"); }
 					// 定向读取持久化头部，不使用工作区可能陈旧的内存索引。
 					const header = await readHeader();
 					if (!header || cacheIdentity(header) !== item.identity || !(await this.cacheRebuildEligible(header)) || this.usableSessionListCache(header)) {
 						result.skippedSessionIds.push(item.sessionId); return;
 					}
 					stage = "read";
-					let source;
+					let source: ColdCacheSource<Header, unknown>;
 					try {
-						source = await this.readStoredProjectionSource(this.ctx.sessionPersistence, item.sessionId);
+						source = hasColdSnapshot
+							? await this.readStoredProjectionSource(this.ctx.sessionPersistence, item.sessionId)
+							: await this.readColdProjectionData(sessionData!, item.sessionId);
 					} catch (readError) {
 						const confirmed = await this.cacheSourceMissing(item.sessionId, item.identity);
 						if (confirmed === true || (confirmed !== false && isSessionNotFoundError(readError, item.sessionId))) {
@@ -890,12 +910,21 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 						result.skippedSessionIds.push(item.sessionId); return;
 					}
 					stage = "save";
-					await confirmColdCacheWrite(cache, source);
+					await confirmColdCacheWrite(cache, source, { projections });
 					result.rebuiltSessionIds.push(item.sessionId);
 				} catch (error) { result.failures.push({ sessionId: item.sessionId, stage, message: errorMessage(error).slice(0, 500) }); }
 			});
 		}
 		return result;
+	}
+	/** 0.3.0+ 只读打开会话数据视图供 cache.write 使用：底层立即关闭只读句柄，绝不写入日志或激活会话。 */
+	async readColdProjectionData(sessionData: SessionDataCompat, sessionId: string): Promise<ColdCacheSource<Header, unknown>> {
+		const data = await sessionData.open!(sessionId, { mode: "read" });
+		return {
+			meta: data.header,
+			inheritedEventCount: data.inheritedEventCount,
+			data,
+		};
 	}
 	async readStoredProjectionSource(persistence: PersistenceCompat, sessionId: string) {
 		const handle = await persistence.open(sessionId, "read");
@@ -1579,7 +1608,6 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		}
 
 		const archivedSet = new Set(state.archivedSessionIds);
-		const projCache = this.ctx.get("sessionProjectionCache");
 		const groupsMap = new Map<string, {
 			canonicalKey: string;
 			cwd: string;
@@ -1617,7 +1645,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 				groupsMap.set(info.canonicalKey, group);
 			}
 
-			const snapshot = typeof projCache?.cachedSnapshot === "function" ? projCache.cachedSnapshot(header) : undefined;
+			const snapshot = this.readCachedProjections(header, ["sessionListMetadata"]);
 			const rawMeta = (snapshot?.values as Record<string, unknown> | undefined)?.sessionListMetadata;
 			const isBlank = typeof rawMeta === "object" && rawMeta !== null && !Array.isArray(rawMeta) && (rawMeta as Record<string, unknown>).blank === true;
 			const isHidden = header.origin === "subagent" || header.origin === "side" || isBlank;
@@ -1674,6 +1702,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 					workspaceRegistry: this as unknown as SessionMoveContext["workspaceRegistry"],
 					sessionPersistence: this.ctx.get("sessionPersistence") as unknown as SessionMoveContext["sessionPersistence"],
 					sessionProjectionCache: this.ctx.get("sessionProjectionCache") as unknown as SessionMoveContext["sessionProjectionCache"],
+					sessionData: this.ctx.get("sessionData") as unknown as SessionMoveContext["sessionData"],
 					sessions: this.ctx.get("sessions") as unknown as SessionMoveContext["sessions"],
 					agents: (this.ctx as unknown as { get(k: string): unknown }).get("agents") as SessionMoveContext["agents"],
 					sessionController: (this.ctx as unknown as { get(k: string): unknown }).get("sessionController") as SessionMoveContext["sessionController"],
