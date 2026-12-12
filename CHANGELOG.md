@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.8.0] - 2026-12-12
+
+### Features
+
+- **DeepSeek Harness `0.3.x` support**: Adapted to the session-state cache changes in the new host (`0.3.0-alpha.1`), restoring cache diagnosis and rebuild in "Archived Sessions", archive/restore/delete, and moving sessions between workspaces on the new host. Behavior on `0.2.x` hosts is unchanged, and the supported host range is now `>=0.2.2-rc.1 <0.4.0-0`. Verified milestone hosts: `0.2.2-rc.1`, `0.2.2-rc.5`, `0.2.3-alpha.4`, `0.3.0-alpha.1`.
+- **Sessions created by recalling a message are managed like ordinary sessions**: after you recall a message, DSH starts a replacement session marked as a rewind session. It now shows up in cache diagnosis and rebuild, the archived list, and the sidebar-search supplement results, while subagent and side sessions stay excluded.
+
+### Bug Fixes
+
+- **Cache rebuild no longer reports a false success**: after a rebuild the plugin checks that the stored cache content really matches the rebuilt session. A leftover old cache is now reported as unconfirmed instead of showing "rebuilt".
+- **Session cache refreshed right after a move**: moving a session to another workspace now refreshes its cached title and metadata, so the archived list no longer keeps the pre-move state until the session is reopened.
+
 ## [1.7.0] - 2026-12-11
 
 ### Features
