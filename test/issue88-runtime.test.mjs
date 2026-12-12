@@ -286,9 +286,10 @@ test('Issue88 0.3.0+ sessionProjections/sessionData/cache.write 路径与 rewind
   const opened = [];
   const written = [];
   const cacheRows = new Map();
+  const cacheSnapshots = new Map();
   const state = { workspaceIds: ['w'], archivedSessionIds: ['rewind-1', 'side-1', 'sub-1'] };
   const projections = {
-    getProjectionsFromCache: meta => cacheRows.get(meta.id),
+    getProjectionsFromCache: meta => cacheSnapshots.get(meta.id),
   };
   const cache = {
     checkpointRowsForHeader: meta => cacheRows.get(meta.id),
@@ -296,7 +297,8 @@ test('Issue88 0.3.0+ sessionProjections/sessionData/cache.write 路径与 rewind
       written.push(sessionLike.id);
       const data = sessionLike.readonlyView();
       assert.equal(typeof data.readEvents, 'function');
-      cacheRows.set(sessionLike.id, { asOfSeq: -1, values: { title: 'Rewind title' } });
+      cacheRows.set(sessionLike.id, { title: { ver: 1, seq: -1, val: 'Rewind title' } });
+      cacheSnapshots.set(sessionLike.id, { asOfSeq: -1, values: { title: 'Rewind title' } });
     },
   };
   const sessionData = {
@@ -307,6 +309,8 @@ test('Issue88 0.3.0+ sessionProjections/sessionData/cache.write 路径与 rewind
         header: found,
         inheritedEventCount: 0,
         async readEvents() { return []; },
+        // 宿主 cache.write 无条件读取状态切面；0.3.0+ 装配必须有 getStates()。
+        getStates() { return { asOfSeq: -1, states: { title: 'Rewind title' }, meta: { title: { seq: -1, stateVersion: 1, registered: true, error: false } } }; },
       };
     },
   };

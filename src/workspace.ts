@@ -783,7 +783,6 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		}
 		return { items };
 	}
-	/** 只读句柄必须关闭，避免激活 Agent 或写入会话日志。 */
 	/** 普通冷会话（含 rewind，不含子代理、支线对话、未知起源、IM 通道、活跃及活动中会话）均支持重建。 */
 	async cacheRebuildEligible(header: Header) {
 		if ((header.origin !== undefined && header.origin !== "rewind") || isImSessionId(header.id) || this.ctx.get("sessions")?.get(header.id) !== undefined) return false;
@@ -926,6 +925,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			data,
 		};
 	}
+	/** 0.2.x 冷读来源：只读句柄用完必须关闭，避免激活 Agent 或写入会话日志。 */
 	async readStoredProjectionSource(persistence: PersistenceCompat, sessionId: string) {
 		const handle = await persistence.open(sessionId, "read");
 		try {

@@ -3994,7 +3994,7 @@ export function startArchiveClient(require: HostRequire) {
 		* 官方侧栏搜索走 sessions.search，底层是 FTS5 + unicode61 分词：查询被当作
 		* 一个短语去匹配 token，中文不分词，因此「侧边栏」命中不了 token
 		* 「自带的侧边栏」。本插件的 searchSessionContent 是逐会话字面匹配，正好互补。
-		* 只在官方结果不足时补，按近期活跃优先扫描未归档普通会话（白名单 !row.origin）。
+		* 只在官方结果不足时补，按近期活跃优先扫描未归档普通会话（白名单：无来源或 `origin === "rewind"`）。
 		* @param ctx - 客户端根上下文。
 		* @param options - 可选预算与候选上限覆盖，供测试控制边界。
 		* @returns 还原原始 search 的清理函数。

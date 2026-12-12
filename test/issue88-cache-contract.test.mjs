@@ -136,3 +136,66 @@ test("超时不伪报保存成功，也不能声称取消尚在途的原生写�
   await pending[0].completion;
   assert.equal(readSnapshot().values.issue88, "synthetic", "超时之后原生写入仍可落盘，调用方必须持有删除/生命周期屏障");
 });
+
+test("0.3.0+ 写后回读必须与本次写入的行一致，残留旧记录不得冒充成功", async () => {
+  const { confirmColdCacheWrite } = await import("../src/cache-rebuild.ts");
+  const header = { id: "reconcile", version: SESSION_FORMAT_VERSION, createdAt: 42, isSeeded: false };
+  const dataWithTitle = title => ({
+    header,
+    inheritedEventCount: 0,
+    getStates: () => ({
+      asOfSeq: 0,
+      states: { title },
+      meta: { title: { seq: 0, stateVersion: 1, registered: true, error: false } },
+    }),
+  });
+  const snapshotOf = title => ({ asOfSeq: 0, values: { title } });
+
+  // 宿主吞掉写入：同一生命周期上仍留着上一代的行，回读有值但不是本次内容。
+  let rows = { title: { ver: 1, seq: 0, val: "旧标题" } };
+  const swallowed = {
+    checkpointRowsForHeader: () => rows,
+    async write() {},
+  };
+  await assert.rejects(
+    confirmColdCacheWrite(swallowed, { meta: header, inheritedEventCount: 0, data: dataWithTitle("新标题") }, {
+      attempts: 3,
+      wait: async () => {},
+      projections: { getProjectionsFromCache: () => snapshotOf(rows.title.val) },
+    }),
+    /persistence could not be confirmed/,
+    "旧记录存在但不能证明本次写入落地，必须判失败而不是成功",
+  );
+
+  // 写入真正落地后行值与期望一致，才确认保存成功。
+  const persistedCache = {
+    checkpointRowsForHeader: () => rows,
+    async write(sessionLike) {
+      const states = sessionLike.readonlyView().getStates();
+      rows = { title: { ver: 1, seq: 0, val: states.states.title } };
+    },
+  };
+  const confirmed = await confirmColdCacheWrite(
+    persistedCache,
+    { meta: header, inheritedEventCount: 0, data: dataWithTitle("新标题") },
+    { attempts: 3, wait: async () => {}, projections: { getProjectionsFromCache: () => snapshotOf(rows.title.val) } },
+  );
+  assert.equal(confirmed.values.title, "新标题");
+});
+
+test("0.3.0+ 只读视图缺 getStates 时显式报装配错误，不把写入交给宿主崩溃", async () => {
+  const { confirmColdCacheWrite } = await import("../src/cache-rebuild.ts");
+  const header = { id: "no-states", version: SESSION_FORMAT_VERSION, createdAt: 42, isSeeded: false };
+  let writes = 0;
+  const cache = {
+    checkpointRowsForHeader: () => undefined,
+    async write() { writes += 1; },
+  };
+  await assert.rejects(
+    confirmColdCacheWrite(cache, { meta: header, inheritedEventCount: 0, data: { header, inheritedEventCount: 0 } }, {
+      attempts: 1, wait: async () => {},
+    }),
+    /requires read-only session data with getStates\(\)/,
+  );
+  assert.equal(writes, 0, "装配不完整时不得调用宿主 write");
+});

@@ -35,7 +35,8 @@ export interface CacheCompat {
   cachedSnapshot?(meta: Header): CacheSnapshot | undefined;
   coldSnapshot?(meta: Header, inheritedEventCount: number, events: SessionEvent[]): CacheSnapshot;
   checkpointRowsForHeader?(header: Header, options?: { acceptLowerFormatVersion?: boolean }): Record<string, { ver?: number; seq?: number; val?: unknown }> | undefined;
-  write?(session: Session): Promise<void>;
+  /** 0.3.0+ 的冷写入口：宿主只消费 id / header / inheritedEventCount / readonlyView()。 */
+  write?(session: { id: string; header: Header; inheritedEventCount: number; readonlyView(): ReadonlySessionDataCompat }): Promise<void>;
   requireTable(): Pick<KvTable<string, CheckpointRecord>, "delete">;
 }
 export interface SessionProjectionsCompat {
@@ -49,7 +50,8 @@ export interface ReadonlySessionDataCompat {
   header: Header;
   inheritedEventCount: number;
   persistedEventCount?: number;
-  getStates?(keys?: readonly string[]): unknown;
+  /** 宿主 `cache.write()` 无条件读取状态切面；缺失即装配不完整。 */
+  getStates(keys?: readonly string[]): unknown;
 }
 export interface SessionDataCompat {
   open?(id: string, options: { mode: "read" }): Promise<ReadonlySessionDataCompat>;
