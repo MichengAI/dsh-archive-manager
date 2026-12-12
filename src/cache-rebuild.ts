@@ -173,6 +173,9 @@ export async function confirmColdCacheWrite<Meta, Events>(
     }
     if (settled) {
       if (failed) throw failure;
+      // 期望行取自写入前的只读视图；这期间若恰好有实时写入把 checkpoint 推到更晚水位，
+      // 行值不同会被判成「未确认」。方向是安全的（只会假失败，不会假成功），
+      // 调用方重查生命周期后重试即可。
       const persisted = readCacheSnapshot(cache, source.meta, projections);
       if (persisted !== undefined && storedRowsMatch(cache, source.meta, expectedRows)) {
         return persisted;

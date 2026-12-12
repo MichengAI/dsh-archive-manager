@@ -107,6 +107,8 @@ function restoreInvalidSessionState(entry?: unknown, id?: string, state?: unknow
 
 /**
  * 移动后刷新投影缓存：兼容 0.2.x 的 coldSnapshot 与 0.3.0+ 的 sessionData.open(mode:'read') + cache.write。
+ * 移动流程不向用户声称「缓存已重建」，所以这里只等写入完成、不做到账确认，失败仅告警；
+ * 若将来把移动的提示改成缓存已更新，需要改用 confirmColdCacheWrite 的严格对账。
  */
 async function refreshMovedSessionCache(
 	ctx: SessionMoveContext,
