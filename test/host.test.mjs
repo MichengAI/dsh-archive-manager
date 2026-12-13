@@ -43,6 +43,10 @@ test("剩余宿主不再走早于 0.2.0 的投影、只读和列表回退", () =
 class FakeTable {
 	constructor(initial = {}) {
 		this.map = new Map(Object.entries(initial));
+		/** 每次 update 的工作区 ID，用于断言批量删除的写入次数。 */
+		this.updates = [];
+		/** 注入记账写入失败（null 表示正常）。 */
+		this.updateError = null;
 	}
 	get size() {
 		return this.map.size;
@@ -69,6 +73,8 @@ class FakeTable {
 		this.map.delete(key);
 	}
 	async update(key, fn) {
+		if (this.updateError !== null) throw this.updateError;
+		this.updates.push(key);
 		const next = fn(this.map.get(key));
 		this.map.set(key, next);
 		return next;
@@ -81,6 +87,7 @@ class FakeDomain {
 		this.tables = tables;
 		this.globalState = global;
 		this.globalSetError = null;
+		this.globalSetCount = 0;
 	}
 	table(name) {
 		return this.tables[name];
@@ -90,6 +97,7 @@ class FakeDomain {
 			get: () => this.globalState,
 			set: async (next) => {
 				if (this.globalSetError !== null) throw this.globalSetError;
+				this.globalSetCount += 1;
 				Object.assign(this.globalState, next);
 			},
 		};
@@ -682,6 +690,8 @@ test("deleteSession removes transcript, archive marker, accounts, and cache row 
 		archived: [s2],
 	});
 	const registry = await mountWorkspaceRegistry(env);
+	const removed = [];
+	env.ctx.on("api-session/removed", (id) => removed.push(id));
 	// stray session s4: not accounted anywhere
 	await registry.deleteSession(s4);
 	assert.equal(
@@ -691,14 +701,11 @@ test("deleteSession removes transcript, archive marker, accounts, and cache row 
 	);
 	assert.deepEqual(env.cacheCalls.deleted, [s4]);
 	assert.deepEqual(env.global.archivedSessionIds, [s2]);
-	assert.deepEqual(
-		env.persistence.prepared,
-		[s4],
-		"cold deletion publishes a session removal",
-	);
-	assert.deepEqual(env.sessions.announced, [s4]);
-	assert.deepEqual(env.sessions.detached, [s4]);
-	assert.deepEqual(env.persistence.released, [s4]);
+	assert.deepEqual(removed, [s4], "cold deletion publishes a session removal");
+	// 冷会话不再伪造生命周期（#142）：旧实现会调 persistence.prepare(id) 并 enter/announce。
+	assert.deepEqual(env.persistence.prepared, [], "不再调用持久化后端的 prepare 伪装会话");
+	assert.deepEqual(env.sessions.announced, []);
+	assert.deepEqual(env.sessions.detached, []);
 	// accounted + archived session s2
 	await registry.deleteSession(s2);
 	assert.deepEqual(env.cacheCalls.deleted, [s4, s2]);
@@ -712,8 +719,9 @@ test("deleteSession removes transcript, archive marker, accounts, and cache row 
 		false,
 		"archived session transcript artifact removed",
 	);
-	assert.deepEqual(env.persistence.prepared, [s4, s2]);
-	assert.deepEqual(env.sessions.detached, [s4, s2]);
+	assert.deepEqual(removed, [s4, s2]);
+	assert.deepEqual(env.persistence.prepared, []);
+	assert.deepEqual(env.sessions.detached, []);
 });
 
 // Official JSONL layout: root/project/encoded-session-id/session.jsonl[.zstd].
@@ -866,6 +874,172 @@ test("pruneUnknownArchivedSessionIds removes ghost entries even if headers cache
 	assert.equal(registry.headers.has(s2), true, "索引不再安装墓碑拦截");
 	env.persistence.headers.push(header(s2, cwdA, { createdAt: 999 }));
 	assert.equal(await registry.sessionKnown(s2), true, "官方会话索引按其原有语义处理此 ID");
+});
+
+test("#142 批量删除不再调用 0.3.x 的 persistence.prepare(id)，幽灵会话既不抛 TypeError 也不刷警告", async () => {
+	const env = buildRoot({
+		headers: [header(s1, cwdA), header(s2, cwdA)],
+		workspaces: { [A]: workspace("D:\\proj-a", [s1, s2]) },
+		archived: [s1, s2],
+	});
+	const registry = await mountWorkspaceRegistry(env);
+	// 0.3.0 JSONL 后端的 prepare(id) 会解码整份日志并返回 { commit }，没有 session 字段。
+	// 旧实现把它当成 0.2.x 的 { session } 用，sessions.enter(undefined) 直接抛 TypeError。
+	const prepareCalls = [];
+	env.persistence.prepare = async (id) => {
+		prepareCalls.push(id);
+		return { commit: async () => {} };
+	};
+	const warnings = [];
+	const removed = [];
+	env.ctx.on("api-session/removed", (id) => removed.push(id));
+	const originalWarn = env.ctx.logger.warn.bind(env.ctx.logger);
+	env.ctx.logger.warn = (...args) => {
+		warnings.push(args.map((arg) => String(arg)).join(" "));
+	};
+	try {
+		const batch = await registry.deleteArchivedSessions({ scope: "all" });
+		assert.deepEqual(batch.failures, [], "幽灵会话不应让整批失败");
+		assert.deepEqual(
+			[...batch.deletedSessionIds].sort(),
+			[s1, s2].sort(),
+			"幽灵会话的残留记账同样要清掉",
+		);
+		assert.deepEqual(prepareCalls, [], "删除流程不再为了通知去解码会话日志");
+		assert.deepEqual(warnings, [], "不能每读到一个幽灵会话就刷一条 TypeError 警告");
+	} finally {
+		env.ctx.logger.warn = originalWarn;
+	}
+	assert.deepEqual(removed, [s1, s2], "每条被删会话只发一条移除事件");
+	assert.deepEqual(env.sessions.announced, [], "不再伪造冷会话生命周期");
+	assert.deepEqual(env.sessions.detached, []);
+	assert.deepEqual(env.global.archivedSessionIds, [], "归档标记必须清掉");
+	assert.deepEqual(env.table.get(A).sessionIds, [], "工作区记账必须清掉");
+});
+
+test("#142 陈旧索引里的幽灵会话（工件已消失）删除时同样不刷警告", async () => {
+	const env = buildRoot({
+		headers: [header(s1, cwdA), header(s2, cwdA)],
+		archived: [s1, s2],
+	});
+	const registry = await mountWorkspaceRegistry(env);
+	// 工件已物理缺失：stat 拿不到，但陈旧索引里仍认为它存在。
+	rmSync(env.located.get(s2), { force: true });
+	env.persistence.stat = async (id) => {
+		const artifact = env.located.get(id);
+		if (id === s2 || artifact === void 0 || !existsSync(artifact)) return undefined;
+		return { header: env.persistence.headers.find((item) => item.id === id) };
+	};
+	const prepareCalls = [];
+	env.persistence.prepare = async (id) => {
+		prepareCalls.push(id);
+		throw new Error(`session "${id}" is not stored`);
+	};
+	const warnings = [];
+	const removed = [];
+	env.ctx.on("api-session/removed", (id) => removed.push(id));
+	const originalWarn = env.ctx.logger.warn.bind(env.ctx.logger);
+	env.ctx.logger.warn = (...args) => {
+		warnings.push(args.map((arg) => String(arg)).join(" "));
+	};
+	try {
+		const batch = await registry.deleteArchivedSessions({ scope: "all" });
+		assert.deepEqual(batch.failures, []);
+		assert.deepEqual(
+			[...batch.deletedSessionIds].sort(),
+			[s1, s2].sort(),
+		);
+		assert.deepEqual(prepareCalls, []);
+		assert.deepEqual(warnings, [], "工件确证缺失时不该当作待排查错误刷屏");
+		assert.deepEqual(removed, [s1, s2]);
+	} finally {
+		env.ctx.logger.warn = originalWarn;
+	}
+	assert.deepEqual(env.global.archivedSessionIds, []);
+});
+
+test("#142 批量记账写入失败时物理删除仍生效，涉及会话如实计入 failures", async () => {
+	const env = buildRoot({
+		headers: [header(s1, cwdA), header(s2, cwdA)],
+		workspaces: { [A]: workspace("D:\\proj-a", [s1, s2]) },
+		archived: [s1, s2],
+	});
+	const registry = await mountWorkspaceRegistry(env);
+	const removed = [];
+	env.ctx.on("api-session/removed", (id) => removed.push(id));
+	env.domain.globalSetError = new Error("磁盘写入失败");
+	const batch = await registry.deleteArchivedSessions({ scope: "all" });
+	assert.equal(existsSync(env.located.get(s1)), false, "物理删除不受记账失败影响");
+	assert.equal(existsSync(env.located.get(s2)), false);
+	assert.deepEqual(
+		batch.failures.map((failure) => failure.sessionId).sort(),
+		[s1, s2].sort(),
+		"记账失败必须如实计入 failures，便于重试",
+	);
+	assert.match(batch.failures[0].message, /磁盘写入失败/);
+	assert.deepEqual(removed, [s1, s2], "物理删除已完成，移除通知仍要发出");
+	assert.deepEqual(env.global.archivedSessionIds, [s1, s2], "记账失败时保留标记以便重试");
+	assert.deepEqual(
+		env.table.get(A).sessionIds,
+		[],
+		"归档集合写失败不能连带跳过工作区记账（#142 复核 P3-1）",
+	);
+	// 恢复写入后重试必须把残留标记与记账清干净（工件已删，走未知会话清理路径）。
+	env.domain.globalSetError = null;
+	const retry = await registry.deleteArchivedSessions({ scope: "all" });
+	assert.deepEqual(retry.failures, [], "重试不应再失败");
+	assert.deepEqual(env.global.archivedSessionIds, [], "重试必须清掉残留归档标记");
+	assert.deepEqual(env.table.get(A).sessionIds, [], "重试必须清掉残留工作区记账");
+});
+
+test("#142 工作区记账写失败时归档标记仍要被清掉，两个写入互不连带", async () => {
+	const env = buildRoot({
+		headers: [header(s1, cwdA), header(s2, cwdA)],
+		workspaces: { [A]: workspace("D:\\proj-a", [s1, s2]) },
+		archived: [s1, s2],
+	});
+	const registry = await mountWorkspaceRegistry(env);
+	env.table.updateError = new Error("工作区表写入失败");
+	const batch = await registry.deleteArchivedSessions({ scope: "all" });
+	assert.equal(existsSync(env.located.get(s1)), false, "物理删除不受记账失败影响");
+	assert.deepEqual(
+		batch.failures.map((failure) => failure.sessionId).sort(),
+		[s1, s2].sort(),
+		"记账失败必须如实计入 failures",
+	);
+	assert.match(batch.failures[0].message, /工作区表写入失败/);
+	assert.deepEqual(
+		env.global.archivedSessionIds,
+		[],
+		"工作区记账写失败不能连带跳过归档集合清理",
+	);
+	assert.deepEqual(env.table.get(A).sessionIds, [s1, s2], "失败的记账保持原样便于重试");
+});
+
+test("#142 批量删除把持久化域写入收敛为每次批量各一次", async () => {
+	const env = buildRoot({
+		headers: [header(s1, cwdA), header(s2, cwdA), header(s3, cwdA)],
+		workspaces: { [A]: workspace("D:\\proj-a", [s1, s2, s3]) },
+		archived: [s1, s2, s3],
+	});
+	const registry = await mountWorkspaceRegistry(env);
+	const setsBefore = env.domain.globalSetCount;
+	const updatesBefore = env.table.updates.length;
+	const batch = await registry.deleteArchivedSessions({ scope: "all" });
+	assert.deepEqual(batch.failures, []);
+	assert.equal(batch.deletedSessionIds.length, 3);
+	assert.equal(
+		env.domain.globalSetCount - setsBefore,
+		1,
+		"整批只提交一次归档集合写入，避免每条会话都广播一次工作区状态",
+	);
+	assert.equal(
+		env.table.updates.length - updatesBefore,
+		1,
+		"整批每个工作区只提交一次记账写入",
+	);
+	assert.deepEqual(env.global.archivedSessionIds, []);
+	assert.deepEqual(env.table.get(A).sessionIds, []);
 });
 
 test("新版快照列表中的冷子会话仍被级联删除，fork 保留", async () => {

@@ -17,7 +17,12 @@ export interface PersistenceCompat {
   stat(id: string): Promise<{ header: Header } | undefined>;
   findLog?(id: string): Promise<unknown>;
   open(id: string, mode: "read"): Promise<{ header: Header; inheritedEventCount: number; read(offset: number): Promise<{ events: SessionEvent[] }>; close(): Promise<void> }>;
-  prepare?(id: string): Promise<{ session: Session; [Symbol.dispose](): void }>;
+  /**
+   * 0.2.2-rc.1/rc.5 的持久化后端没有 `prepare`；0.2.3-alpha.4 起（含 0.3.x）的
+   * JSONL 后端有 `prepare(id, signal)`，但它是迁移写入接口，返回 `{ commit }`，
+   * 不是会话准备接口。这里刻意不声明它：删除流程只依赖 `api-session/removed`，
+   * 绝不调用 `prepare` 去伪造冷会话生命周期（#142）。
+   */
   readZstdPrefix?(bytes: Buffer): Promise<{ meta: Header; tornTruncateTo?: number }>;
   acquireLease(id: string, owner: undefined, directory: string): Promise<{ release(): Promise<void> }>;
 }

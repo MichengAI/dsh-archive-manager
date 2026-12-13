@@ -6,11 +6,24 @@ import type { CacheDiagnosis, CacheRebuildResult } from "./cache-rebuild-contrac
 import { symbols } from "@deepseek-ai/cordis";
 import type { Domain, DomainGlobalSpec } from "@deepseek-ai/dsh-storage-domain";
 import type { TypertContribution } from "@deepseek-ai/dsh-typert-registry";
-import type { Header, HostContext, PersistenceCompat, SessionDataCompat, SessionsCompat, WorkspaceConstructor } from "./host-compat.js";
+import type { Header, HostContext, PersistenceCompat, SessionDataCompat, WorkspaceConstructor } from "./host-compat.js";
 import { record, errorMessage, errorCode } from "./contracts.js";
 import type { Schema } from "./contracts.js";
 import type { TypertGatewayBinding } from "@deepseek-ai/dsh-typert-protocol";
 type BatchTarget = { scope: "all" | "ungrouped" } | { scope: "workspace"; workspaceId: string } | { scope: "sessions"; sessionIds: string[] };
+/**
+ * 批量删除期间的记账与通知缓冲。
+ * 单条删除时每条会话都会写一次归档集合、写一次工作区记账并发一条移除通知；
+ * 一次删几十上百条（含陈旧索引里的幽灵会话）时，这些写入会把整库工作区状态
+ * 广播刷屏，渲染端侧栏会被连续更新打崩。批量路径改为物理清理逐条做、记账与
+ * 通知在整批结束后各提交一次。
+ */
+type DeferredSessionCleanup = {
+	/** 已完成物理删除、待清理归档/置顶标记与工作区记账的会话。 */
+	bookkeeping: string[];
+	/** 已完成物理删除、待通知客户端的会话（保持删除顺序）。 */
+	notifications: string[];
+};
 import { discoveryInvocations, searchInputSchema, previewInputSchema, extractConversation, findContentMatch, previewConversation } from "./archive-discovery.js";
 import { lstat, readdir, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, parse, resolve } from "node:path";
@@ -954,6 +967,9 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			const deletedSessionIds = [];
 			const skippedSessionIds = [];
 			const failures = [];
+			// 整批共用一份缓冲：物理清理逐条做，持久化域写入与客户端移除通知
+			// 在最后统一提交，避免每条会话都广播一次工作区状态（见 #142）。
+			const deferred: DeferredSessionCleanup = { bookkeeping: [], notifications: [] };
 			// 只给本批级联枚举复用，避免每个目标重复读取存储列表。
 			let descendantHeaders: Header[] | undefined;
 			try {
@@ -965,13 +981,14 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			}
 			for (const sessionId of requestedSessionIds) {
 				try {
-					const result = await this.deleteSessionCore(sessionId, descendantHeaders);
+					const result = await this.deleteSessionCore(sessionId, descendantHeaders, deferred);
 					if (result?.skipped) skippedSessionIds.push(sessionId);
 					else deletedSessionIds.push(sessionId);
 				} catch (error) {
 					failures.push({ sessionId, message: deletionFailureMessage(error) });
 				}
 			}
+			failures.push(...await this.flushDeferredSessionCleanup(deferred));
 			return {
 				requestedSessionIds,
 				deletedSessionIds,
@@ -980,27 +997,67 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			};
 		});
 	}
+	/**
+	 * 提交批量删除缓冲的记账与通知。
+	 * 归档集合与每个工作区各写一次，移除通知按删除顺序逐条发出（宿主没有批量移除事件）。
+	 * 两个写入各自隔离：归档集合写失败不能连带跳过工作区记账（单条路径原本也是
+	 * 各会话独立）；任一失败都把涉及的会话如实计入 failures，保留痕迹便于重试。
+	 * 物理删除已经完成，通知仍要发出，否则客户端会一直显示已删掉的会话。
+	 */
+	private async flushDeferredSessionCleanup(deferred: DeferredSessionCleanup) {
+		const failures: { sessionId: string; message: string }[] = [];
+		if (deferred.bookkeeping.length > 0) {
+			let markersError: unknown;
+			try {
+				await this.removeSessionMarkersFor(deferred.bookkeeping);
+			} catch (error) {
+				markersError = error;
+			}
+			let accountsError: unknown;
+			try {
+				await this.removeFromWorkspaceAccountsFor(deferred.bookkeeping);
+			} catch (error) {
+				accountsError = error;
+			}
+			const error = markersError ?? accountsError;
+			if (error !== void 0) {
+				const message = deletionFailureMessage(error);
+				for (const sessionId of deferred.bookkeeping) failures.push({ sessionId, message });
+			}
+		}
+		for (const sessionId of deferred.notifications) this.publishDeletedSession(sessionId);
+		return failures;
+	}
 	/** 从全局状态中移除已删除会话的归档与置顶标记；兼容缺少 pinnedSessionIds 的旧状态。 */
 	private async removeSessionMarkers(sessionId: string) {
+		await this.removeSessionMarkersFor([sessionId]);
+	}
+	/** 批量版本：整批只写一次归档集合，避免每条会话各广播一次全局状态。 */
+	private async removeSessionMarkersFor(sessionIds: readonly string[]) {
+		const drop = new Set(sessionIds);
 		const state = this.requireState();
-		const hasArchived = state.archivedSessionIds.includes(sessionId);
-		const hasPinned = Array.isArray(state.pinnedSessionIds) && state.pinnedSessionIds.includes(sessionId);
-		if (!hasArchived && !hasPinned) return;
+		const archivedSessionIds = state.archivedSessionIds.filter((id) => !drop.has(id));
+		const pinnedList = Array.isArray(state.pinnedSessionIds) ? state.pinnedSessionIds : undefined;
+		const pinnedSessionIds = pinnedList === void 0 ? undefined : pinnedList.filter((id) => !drop.has(id));
+		const archivedChanged = archivedSessionIds.length !== state.archivedSessionIds.length;
+		const pinnedChanged = pinnedList?.some((id) => drop.has(id)) ?? false;
+		if (!archivedChanged && !pinnedChanged) return;
 		await this.setState({
 			...state,
-			archivedSessionIds: hasArchived
-				? state.archivedSessionIds.filter((id) => id !== sessionId)
-				: state.archivedSessionIds,
-			...(hasPinned
-				? { pinnedSessionIds: state.pinnedSessionIds.filter((id) => id !== sessionId) }
-				: {}),
+			archivedSessionIds,
+			...(pinnedSessionIds !== undefined ? { pinnedSessionIds } : {}),
 		});
 	}
 	/** 删除未知会话遗留的投影行、spill、工作区记账和归档标记。 */
-	async cleanupUnknownArchivedSession(sessionId: string) {
+	async cleanupUnknownArchivedSession(sessionId: string, deferred?: DeferredSessionCleanup) {
 		const projCache = this.ctx.get("sessionProjectionCache");
 		if (projCache !== void 0) await projCache.requireTable().delete(sessionId);
 		await this.cleanSpill(sessionId);
+		// 批量路径统一到缓冲里提交，避免每条会话各写一次持久化域。
+		if (deferred !== void 0) {
+			deferred.bookkeeping.push(sessionId);
+			return;
+		}
 		await this.removeFromWorkspaceAccounts(sessionId);
 		await this.removeSessionMarkers(sessionId);
 	}
@@ -1042,13 +1099,19 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		});
 	}
 	/** 串行化后的删除主体（级联路径复用：它已持有操作链，绝不能再入队）。 */
-	async deleteSessionCore(sessionId: string, descendantHeaders?: Header[]) {
+	async deleteSessionCore(sessionId: string, descendantHeaders?: Header[], deferred?: DeferredSessionCleanup) {
 		if (!(await this.sessionKnown(sessionId))) {
-			await this.cleanupUnknownArchivedSession(sessionId);
+			await this.cleanupUnknownArchivedSession(sessionId, deferred);
 			return { deleted: true, skipped: true, deletedDescendantIds: [] as string[] };
 		}
 		const sessions = this.ctx.get("sessions");
 		const live = sessions?.get(sessionId);
+		// 冷会话（未处于实时状态）不在删除前伪造 enter/announce/detach 生命周期：
+		// 0.2.2-rc.1 起宿主客户端已订阅 `api-session/removed`，移除通知由
+		// publishDeletedSession 统一负责；而 0.2.3-alpha.4 起（含 0.3.x）JSONL 后端的
+		// `persistence.prepare(id, signal)` 是迁移写入接口，返回 `{ commit }` 而不是
+		// `{ session }`，旧实现把它交给 sessions.enter()，导致每条冷会话都抛一次
+		// `TypeError: Cannot read properties of undefined (reading 'id')`（#142）。
 		if (live !== void 0) {
 			if (live.header !== void 0) {
 				this.headers?.set(sessionId, live.header);
@@ -1072,20 +1135,24 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 					`archive-manager: could not detach live session "${sessionId}" before deletion: ${String(error)}`,
 				);
 			}
-		} else if (sessions !== void 0)
-			await this.publishColdSessionRemoval(sessionId, sessions);
+		}
 		const projCache = this.ctx.get("sessionProjectionCache");
 		if (projCache !== void 0) await projCache.requireTable().delete(sessionId);
-		const deletedDescendantIds = await this.deleteDescendants(sessionId, descendantHeaders);
+		const deletedDescendantIds = await this.deleteDescendants(sessionId, descendantHeaders, deferred);
 		await this.cleanSpill(sessionId);
 		await this.removeTranscriptDirectory(sessionId);
 		// 只有物理工件删除成功后才能提交记账清理；否则批量目标会因归档标记
-		// 或工作区记账提前消失而无法重试。
-		await this.removeSessionMarkers(sessionId);
-		await this.removeFromWorkspaceAccounts(sessionId);
+		// 或工作区记账提前消失而无法重试。批量路径把这一步交给整批统一提交。
+		if (deferred !== void 0) {
+			deferred.bookkeeping.push(sessionId);
+		} else {
+			await this.removeSessionMarkers(sessionId);
+			await this.removeFromWorkspaceAccounts(sessionId);
+		}
 		// 物理删除已成功：此时再清父类索引。后续记账失败时保留索引，便于重试。
 		this.forgetIndexedSession(sessionId);
-		this.publishDeletedSession(sessionId);
+		if (deferred !== void 0) deferred.notifications.push(sessionId);
+		else this.publishDeletedSession(sessionId);
 		return { deleted: true, deletedDescendantIds };
 	}
 	/** 删除完成后通知全部客户端；新版不再通过伪造冷会话生命周期触发通知。 */
@@ -1103,26 +1170,6 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		this.headers.delete(sessionId);
 		this.sessionPaths.delete(sessionId);
 		this.invalidSessionPaths.delete(sessionId);
-	}
-	/** 为未处于实时状态的持久化会话发布相同的移除事件。 */
-	async publishColdSessionRemoval(sessionId: string, sessions: SessionsCompat) {
-		const persistence = this.ctx.get("sessionPersistence");
-		if (persistence === void 0 || typeof persistence.prepare !== "function")
-			return;
-		try {
-			const preparation = await persistence.prepare(sessionId);
-			const detach = sessions.enter(preparation.session);
-			try {
-				sessions.announce(preparation.session);
-			} finally {
-				detach();
-				preparation[Symbol.dispose]();
-			}
-		} catch (error) {
-			this.ctx.logger.warn(
-				`archive-manager: could not publish removal for stored session "${sessionId}": ${String(error)}`,
-			);
-		}
 	}
 	/** 官方 JSONL 已知布局清理会话专属目录；其他后端只删除定位到的工件。 */
 	async removeTranscriptDirectory(sessionId: string) {
@@ -1200,14 +1247,19 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	}
 	/** 把 id 从每个工作区记录中移除，并刷新实体快照。 */
 	async removeFromWorkspaceAccounts(sessionId: string) {
+		await this.removeFromWorkspaceAccountsFor([sessionId]);
+	}
+	/** 批量版本：整批每个工作区只写一次记账。 */
+	private async removeFromWorkspaceAccountsFor(sessionIds: readonly string[]) {
+		const drop = new Set(sessionIds);
 		const table = this.requireTable();
 		const state = this.requireState();
 		for (const workspaceId of state.workspaceIds) {
 			const record = table.get(workspaceId);
-			if (record === void 0 || !record.sessionIds.includes(sessionId)) continue;
+			if (record === void 0 || !record.sessionIds.some((id) => drop.has(id))) continue;
 			const next = await table.update(workspaceId, (current) => ({
 				...current,
-				sessionIds: current.sessionIds.filter((id) => id !== sessionId),
+				sessionIds: current.sessionIds.filter((id) => !drop.has(id)),
 				updatedAt: /* @__PURE__ */ new Date().toISOString(),
 			}));
 			const entity = this.entities.get(workspaceId);
@@ -1217,7 +1269,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	/** 尽力而为的级联删除：删除 `sessionId` 的 SUBAGENT 子会话。
 	 * 仅头部标记 `origin: "subagent"` 的会话参与：单凭 `parentSession` 有歧义
 	 *（fork 分支也携带它），而 fork 分支是独立的用户会话，绝不能被级联删除。 */
-	async deleteDescendants(sessionId: string, storedHeaders?: Header[]): Promise<string[]> {
+	async deleteDescendants(sessionId: string, storedHeaders?: Header[], deferred?: DeferredSessionCleanup): Promise<string[]> {
 		const deletedIds: string[] = [];
 		try {
 			const descendants = [];
@@ -1247,7 +1299,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			for (const childId of descendants) {
 				try {
 					if (!(await this.sessionKnown(childId))) continue;
-					const result = await this.deleteSessionCore(childId, storedHeaders);
+					const result = await this.deleteSessionCore(childId, storedHeaders, deferred);
 					if (!result.skipped) {
 						deletedIds.push(childId);
 						if (result.deletedDescendantIds.length > 0) {

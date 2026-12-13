@@ -261,13 +261,37 @@ for (const compression of ["none", "zstd"]) {
 		await env.registry.archiveSession("parent");
 		const removed = [];
 		env.ctx.on("api-session/removed", (id) => removed.push(id));
+		// #142：冷会话删除曾把 0.3.x JSONL 的 prepare(id)（返回 { commit }）当成
+		// 0.2.x 的 { session } 用，每条会话都抛一次 TypeError 并刷一行警告。
+		const prepareCalls = [];
+		const realPrepare = env.persistence.prepare;
+		env.persistence.prepare = (...args) => {
+			prepareCalls.push(args[0]);
+			return realPrepare.apply(env.persistence, args);
+		};
+		const warnings = [];
+		const originalWarn = env.ctx.logger.warn.bind(env.ctx.logger);
+		env.ctx.logger.warn = (...args) => {
+			warnings.push(args.map((arg) => String(arg)).join(" "));
+		};
 		let lists = 0;
 		const originalList = env.persistence.list.bind(env.persistence);
 		env.persistence.list = async (...args) => {
 			lists += 1;
 			return originalList(...args);
 		};
-		const result = await env.registry.deleteArchivedSessions({ scope: "all" });
+		let result;
+		try {
+			result = await env.registry.deleteArchivedSessions({ scope: "all" });
+		} finally {
+			env.ctx.logger.warn = originalWarn;
+		}
+		assert.deepEqual(prepareCalls, [], "冷会话删除不得调用持久化后端的 prepare(id)");
+		assert.deepEqual(
+			warnings.filter((line) => line.includes("could not publish removal")),
+			[],
+			"冷会话删除不得再抛 TypeError 并刷警告",
+		);
 		assert.equal(lists, 1, "真实 JSONL 批量删除只能预取一次存储列举");
 		assert.deepEqual(result.failures, []);
 		assert.deepEqual(result.deletedSessionIds, ["parent"]);
@@ -292,6 +316,54 @@ for (const compression of ["none", "zstd"]) {
 		assert.deepEqual(env.state.archivedSessionIds, []);
 	});
 }
+
+test("100 条冷归档会话批量删除：一次枚举、不调用 prepare、无警告、工件全部消失", async (t) => {
+	const env = await setup(t);
+	const ids = Array.from({ length: 100 }, (_, index) => `bulk-${String(index).padStart(3, "0")}`);
+	for (const id of ids) {
+		await env.create(id);
+		await env.registry.archiveSession(id);
+	}
+	const directories = ids.map((id) => dirname(env.persistence.locate({ id, cwd: env.cwd }).path));
+	let lists = 0;
+	const originalList = env.persistence.list.bind(env.persistence);
+	env.persistence.list = async (...args) => {
+		lists += 1;
+		return originalList(...args);
+	};
+	const prepareCalls = [];
+	const realPrepare = env.persistence.prepare;
+	env.persistence.prepare = (...args) => {
+		prepareCalls.push(args[0]);
+		return realPrepare.apply(env.persistence, args);
+	};
+	const removed = [];
+	env.ctx.on("api-session/removed", (id) => removed.push(id));
+	const warnings = [];
+	const originalWarn = env.ctx.logger.warn.bind(env.ctx.logger);
+	env.ctx.logger.warn = (...args) => {
+		warnings.push(args.map((arg) => String(arg)).join(" "));
+	};
+	let result;
+	try {
+		result = await env.registry.deleteArchivedSessions({ scope: "all" });
+	} finally {
+		env.ctx.logger.warn = originalWarn;
+	}
+	assert.equal(lists, 1, "整批只预取一次存储列举");
+	assert.deepEqual(result.failures, []);
+	assert.equal(result.deletedSessionIds.length, ids.length);
+	assert.deepEqual(prepareCalls, [], "批量删除不得调用持久化后端的 prepare");
+	assert.deepEqual(
+		warnings.filter((line) => line.includes("archive-manager:")),
+		[],
+		"大批次不得刷 archive-manager 警告",
+	);
+	assert.equal(removed.length, ids.length, "每条被删会话各发一条移除事件");
+	assert.deepEqual(env.state.archivedSessionIds, []);
+	for (const directory of directories) await assert.rejects(access(directory), { code: "ENOENT" });
+	assert.deepEqual(await env.persistence.list(), [], "重启前存储里已无这批会话");
+});
 
 test("正文读取共用只读句柄并在完成后释放", async (t) => {
 	const env = await setup(t);
