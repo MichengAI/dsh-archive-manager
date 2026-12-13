@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.2] - 2026-12-13
+
+### Bug Fixes
+
+- **Deleting archived sessions no longer floods the host log or stalls the sidebar**: deleting every archived session wrote one `TypeError` warning per non-running session to the host log; a few dozen sessions turned it into a wall of errors, and the burst of state updates could leave the left sidebar blank within seconds (#142). Deletion no longer raises those errors, and a batch commits a single workspace-state update. The sidebar stays usable after a large cleanup, and newly created sessions still appear.
+- **Clearer failure reporting for batch deletes**: when persisting bookkeeping fails, sessions whose files were already removed are still reported as failed and can be retried, and archive-marker cleanup no longer depends on workspace-account cleanup succeeding.
+
 ## [1.8.1] - 2026-12-13
 
 ### Features
