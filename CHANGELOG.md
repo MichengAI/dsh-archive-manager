@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.3] - 2026-12-15
+
+### Features
+
+- **Verification baseline moved to DeepSeek Harness `0.3.0-rc.2`**: the plugin is now developed and verified against the newest `0.3.0` release candidate. The supported host range (`>=0.2.2-rc.1 <0.4.0-0`) and behavior on all supported hosts remain unchanged.
+- **Support matrix streamlined**: compatibility is now verified on `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, and `0.3.0-rc.2`, dropping intermediate alpha releases, with multi-language README compatibility notes updated to match.
+
 ## [1.8.2] - 2026-12-13
 
 ### Bug Fixes
