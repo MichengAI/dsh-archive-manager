@@ -1313,6 +1313,28 @@ test("ArchivedSessionsSection: 工作区页签支持筛选恢复已归档工作�
     await restoreHistBtn.props.onClick();
 
     assert.deepEqual(restoreHistoryCalls, [{ cwd: "D:\\\\readded-proj" }, { cwd: "D:\\\\old-proj" }]);
+
+    // 当 restoreWorkspaceHistory 全部附加失败时必须展示错误提示而非“0 条成功”通知
+    const failProps = {
+      ...props,
+      restoreWorkspaceHistory: async (input) => {
+        restoreHistoryCalls.push(input);
+        return { workspaceId: "ws-reattach", created: false, unarchivedWorkspace: false, restoredSessionIds: [], skippedSessionIds: [], failedSessionIds: ["s9"] };
+      },
+    };
+    render();
+    // 用 failProps 重新渲染一次检查失败文案路径
+    cursor = 0;
+    tree = client.__test.ArchivedSessionsSection(failProps);
+    const reattachFailBtn = nodes(tree).find(node => node.props?.["data-dsham-reattach-workspace"] === "ws-reattach");
+    assert.ok(reattachFailBtn);
+    await reattachFailBtn.props.onClick();
+    cursor = 0;
+    tree = client.__test.ArchivedSessionsSection(failProps);
+    const textDump = JSON.stringify(tree);
+    assert.equal(textDump.includes("archives.workspacesReattachSuccess"), false, "全部附加失败时不得显示成功提示");
+    assert.equal(textDump.includes("archives.workspacesReattachFailed"), true, "全部附加失败时必须显示失败错误提示");
+
     for (const cleanup of cleanups) cleanup?.();
   } finally {
     globalThis.window = previousWindow;

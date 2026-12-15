@@ -106,7 +106,9 @@ Starten Sie DSH Web neu, laden Sie den Browser hart neu (`Ctrl+Shift+R`) und öf
 | Aktion | Anleitung |
 | --- | --- |
 | **Sitzungen archivieren** | Wählen Sie **Sitzung archivieren** im Kontextmenü der Seitenleiste oder wählen Sie unter **Nicht archiviert** mehrere Sitzungen aus |
-| **Arbeitsbereich / Gruppe archivieren** | Wählen Sie **Arbeitsbereich archivieren** im Arbeitsbereichs-Menü oder nutzen Sie **…** an einer Projektgruppe unter **Nicht archiviert** (ignoriert Suchfilter) |
+| **Alle Projektkonversationen archivieren** | Wählen Sie **Alle Konversationen archivieren** im Arbeitsbereichs-Menü oder nutzen Sie **…** an einer Projektgruppe unter **Nicht archiviert** (ignoriert Suchfilter) |
+| **Arbeitsbereich archivieren** | Wählen Sie **Arbeitsbereich archivieren** im Arbeitsbereichs-Menü, um ihn aus der Seitenleiste auszublenden, ohne Host-Einträge zu löschen oder Sitzungszuordnungen/-status zu ändern; beim erneuten Hinzufügen des Ordners oder Öffnen einer nicht archivierten Sitzung wird er automatisch wiederhergestellt |
+| **Tab Arbeitsbereiche & Verlaufs-Wiederherstellung** | Unter **Einstellungen → Archivierte Sitzungen → Arbeitsbereiche** können Sie archivierte Arbeitsbereiche wiederherstellen, unverknüpfte historische Sitzungen erneut verknüpfen oder Arbeitsbereiche aus lokal vorhandenen Verzeichnissen samt Verlauf wiederherstellen |
 | **Suchen & Filtern** | Die Suche durchsucht Titel und Nachrichten gemeinsam; kombinierbar mit **Nur Favoriten**, Sortierung, Projektfilter und Datumsbereich (Kalender mit Voreinstellungen & Tastaturnavigation) |
 | **Schnellvorschau** | Klicken Sie auf einen Treffer-Ausschnitt oder **Weitere Aktionen → Schnellvorschau**, um den Kontext ohne Wiederherstellung anzusehen |
 | **Ansehen oder wiederherstellen** | Auf den Titel klicken, um im archivierten Zustand weiterzulesen/-chatten; Wiederherstellungssymbol oder **Weitere Aktionen → Wiederherstellen und öffnen** wählen |

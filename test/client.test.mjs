@@ -2228,3 +2228,315 @@ test("archive-manager.workspace-archive: 归档空闲工作区立即生效并清
 		for (const c of cleanups) c();
 		assert.equal(fakeContext.workspaces.create, origCreate, "停用清理必须还原原始 workspaces.create");
 	});
+
+	test("archive-manager.workspace-archive: 真实宿主口径下检测待交互/运行中子代理，且清空主视图后重开同会话仍自动解除归档", async () => {
+		const registeredMenus = [];
+		const rpcCalls = [];
+		const archivedWorkspacesList = [];
+		let currentSessionSnap = {
+			ids: ["s1", "sub1"],
+			byId: {
+				s1: { id: "s1", title: "S1", running: false, retainedBy: { mainView: 1 } },
+				sub1: { id: "sub1", parentId: "s1", origin: "subagent", running: false },
+			},
+			projectionsBySession: {
+				s1: { values: { subagentCatalog: [{ id: "sub1", mode: "local" }] } },
+			},
+			phase: "ready",
+		};
+		const sessionListeners = new Set();
+		const workspaceSnapshot = {
+			items: [{ workspaceId: "w1", title: "Proj 1", path: "/tmp/proj1", sessionIds: ["s1"] }],
+			archivedSessionIds: [],
+			phase: "ready",
+		};
+		const pendingMap = new Map([["s1", { kind: "approval" }]]);
+		const statusMap = new Map([["sub1", { running: true }]]);
+		const cleanups = [];
+		let clearMainCalls = 0;
+		const fakeContext = {
+			workspaces: {
+				list: { getSnapshot: () => workspaceSnapshot, subscribe: () => () => {} },
+				archiveSession: async () => {},
+				unarchiveSession: async () => {},
+			},
+			sessions: {
+				list: {
+					getSnapshot: () => currentSessionSnap,
+					subscribe: (fn) => { sessionListeners.add(fn); return () => sessionListeners.delete(fn); },
+				},
+			},
+			locale: { register: () => () => {}, bind: () => (k) => k },
+			slots: { inject: (_t, eff) => { eff?.(); return () => {}; }, register: () => () => {}, entries: () => [{ children: {} }] },
+			effect: (fn) => { const d = fn(); if (typeof d === "function") cleanups.push(d); },
+			get: (name) => {
+				if (name === "remote.workspaceRegistry") {
+					return {
+						archivedWorkspaces: async () => ({ ok: true, value: { archivedWorkspaces: [...archivedWorkspacesList] } }),
+						archiveWorkspace: async ({ workspaceId }) => {
+							rpcCalls.push({ method: "archiveWorkspace", workspaceId });
+							archivedWorkspacesList.push({ workspaceId, archivedAt: 1700000000000 });
+							return { ok: true, value: { archivedWorkspaces: [...archivedWorkspacesList] } };
+						},
+						unarchiveWorkspace: async ({ workspaceId }) => {
+							rpcCalls.push({ method: "unarchiveWorkspace", workspaceId });
+							archivedWorkspacesList.length = 0;
+							return { ok: true, value: { archivedWorkspaces: [] } };
+						},
+					};
+				}
+				if (name === "uiSession") {
+					return {
+						pendingInteractions: { getSnapshot: () => pendingMap, subscribe: () => () => {} },
+						sessionStatus: { getSnapshot: () => statusMap, subscribe: () => () => {} },
+					};
+				}
+				if (name === "uiWorkspace") {
+					return {
+						clearMain: () => {
+							clearMainCalls += 1;
+							currentSessionSnap = {
+								...currentSessionSnap,
+								byId: {
+									...currentSessionSnap.byId,
+									s1: { ...currentSessionSnap.byId.s1, retainedBy: { mainView: 0 } },
+								},
+							};
+							for (const fn of sessionListeners) fn();
+						},
+					};
+				}
+				if (name === "contextMenus") return { register: (def) => { registeredMenus.push(def); return () => {}; } };
+				return undefined;
+			},
+		};
+		await bundle.apply(fakeContext);
+		await new Promise((r) => setTimeout(r, 10));
+
+		// 1) s1.running === false，但 pendingInteractions 与 sub1.running === true -> 必须拦截走确认，不可直接 archiveWorkspace
+		const hideMenu = registeredMenus.find((m) => m.id === "archive-manager.workspace-archive");
+		const items = hideMenu.resolve({ workspaceId: "w1", path: "/tmp/proj1", displayTitle: "Proj 1" });
+		await items[0].run();
+		assert.deepEqual(rpcCalls, [], "含待交互或运行中子代理时必须拦截走确认弹窗");
+
+		// 2) 空闲后归档并清空主视图，随后重新打开同一会话 s1 -> 必须自动触发 unarchiveWorkspace
+		pendingMap.clear();
+		statusMap.clear();
+		await items[0].run();
+		assert.equal(rpcCalls.length, 1);
+		assert.equal(rpcCalls[0].method, "archiveWorkspace");
+		assert.equal(clearMainCalls, 1);
+
+		// 模拟用户再次打开同一个未归档会话 s1
+		currentSessionSnap = {
+			...currentSessionSnap,
+			byId: {
+				...currentSessionSnap.byId,
+				s1: { ...currentSessionSnap.byId.s1, retainedBy: { mainView: 1 } },
+			},
+		};
+		for (const fn of sessionListeners) fn();
+		await new Promise((r) => setTimeout(r, 10));
+		assert.deepEqual(rpcCalls.map((c) => c.method), ["archiveWorkspace", "unarchiveWorkspace"]);
+
+		for (const c of cleanups) c();
+	});
+
+	test("applyWorkspaceHiding: DOM 属性隐藏工作区/溢出/会话行，tree 嵌套仅当子树全归档才隐藏外层 section，卸载清理样式与属性", async () => {
+		const previous = {
+			document: globalThis.document,
+			observer: globalThis.MutationObserver,
+			raf: globalThis.requestAnimationFrame,
+			cancelRaf: globalThis.cancelAnimationFrame,
+		};
+		const makeEl = (tag, attrs = {}, className = "") => {
+			const attrMap = new Map(Object.entries(attrs));
+			const dataset = new Proxy({}, {
+				get: (_t, prop) => {
+					const attr = "data-" + String(prop).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+					return attrMap.get(attr);
+				},
+				set: (_t, prop, value) => {
+					const attr = "data-" + String(prop).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+					attrMap.set(attr, String(value));
+					return true;
+				},
+			});
+			const el = {
+				tagName: tag.toUpperCase(),
+				className,
+				dataset,
+				style: {},
+				children: [],
+				parentElement: null,
+				textContent: "",
+				setAttribute: (k, v) => attrMap.set(String(k), String(v)),
+				getAttribute: (k) => attrMap.get(String(k)) ?? null,
+				hasAttribute: (k) => attrMap.has(String(k)),
+				removeAttribute: (k) => { attrMap.delete(String(k)); },
+				append: (...nodes) => {
+					for (const n of nodes) {
+						if (n && typeof n === "object") {
+							n.parentElement = el;
+							el.children.push(n);
+						}
+					}
+				},
+				appendChild: (n) => { el.append(n); return n; },
+				remove: () => {
+					if (el.parentElement) {
+						el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+						el.parentElement = null;
+					}
+				},
+				closest: (sel) => {
+					let cur = el;
+					while (cur) {
+						if (sel.includes("groupSection") && String(cur.className).includes("groupSection")) return cur;
+						cur = cur.parentElement;
+					}
+					return null;
+				},
+				querySelectorAll: (sel) => {
+					const out = [];
+					const walk = (node) => {
+						for (const ch of node.children ?? []) {
+							const rk = ch.getAttribute?.("data-row-key");
+							if (sel === "[data-row-key]" && rk != null) out.push(ch);
+							else if (sel === '[data-row-key^="workspace:"]' && rk?.startsWith("workspace:")) out.push(ch);
+							else if (sel === "[data-dsham-workspace-hidden]" && ch.hasAttribute?.("data-dsham-workspace-hidden")) out.push(ch);
+							walk(ch);
+						}
+					};
+					walk(el);
+					return out;
+				},
+			};
+			return el;
+		};
+
+		const head = makeEl("head");
+		const body = makeEl("body");
+		const treeSection = makeEl("section", {}, "Rows_groupSection_1");
+		const wsParentRow = makeEl("div", { "data-row-key": "workspace:w-parent" });
+		const sParentRow = makeEl("div", { "data-row-key": "session:s-parent" });
+		const ovParentRow = makeEl("div", { "data-row-key": "overflow:w-parent" });
+		const wsChildRow = makeEl("div", { "data-row-key": "workspace:w-child" });
+		const sChildRow = makeEl("div", { "data-row-key": "session:s-child" });
+		treeSection.append(wsParentRow, sParentRow, ovParentRow, wsChildRow, sChildRow);
+		const flatSection = makeEl("section", {}, "Rows_groupSection_2");
+		const wsFlatRow = makeEl("div", { "data-row-key": "workspace:w-flat" });
+		const sFlatRow = makeEl("div", { "data-row-key": "session:s-flat" });
+		flatSection.append(wsFlatRow, sFlatRow);
+		body.append(treeSection, flatSection);
+
+		const styleNodes = [];
+		globalThis.document = {
+			head,
+			body,
+			baseURI: "http://127.0.0.1/",
+			getElementById: () => null,
+			addEventListener: () => {},
+			removeEventListener: () => {},
+			createElement: (tag) => {
+				const node = makeEl(tag);
+				if (tag === "style") styleNodes.push(node);
+				return node;
+			},
+			querySelector: (sel) => {
+				if (sel.includes("WorkspaceHidden.css")) {
+					return head.children.find((c) => c.getAttribute("data-plugin-css") === "dsh-archive-manager/WorkspaceHidden.css") ?? null;
+				}
+				return null;
+			},
+			querySelectorAll: (sel) => body.querySelectorAll(sel),
+		};
+		globalThis.MutationObserver = class {
+			observe() {}
+			disconnect() {}
+		};
+		globalThis.requestAnimationFrame = (fn) => { fn(); return 1; };
+		globalThis.cancelAnimationFrame = () => {};
+
+		const archivedWorkspacesList = [
+			{ workspaceId: "w-parent", archivedAt: 100 },
+			{ workspaceId: "w-flat", archivedAt: 200 },
+		];
+		const registeredMenus = [];
+		const cleanups = [];
+		try {
+			const fakeContext = {
+				workspaces: {
+					list: {
+						getSnapshot: () => ({
+							items: [
+								{ workspaceId: "w-parent", title: "Parent", path: "/tmp/p", sessionIds: ["s-parent"] },
+								{ workspaceId: "w-child", title: "Child", path: "/tmp/p/sub", sessionIds: ["s-child"] },
+								{ workspaceId: "w-flat", title: "Flat", path: "/tmp/f", sessionIds: ["s-flat"] },
+							],
+							archivedSessionIds: [],
+							phase: "ready",
+						}),
+						subscribe: () => () => {},
+					},
+					archiveSession: async () => {},
+					unarchiveSession: async () => {},
+				},
+				sessions: {
+					list: {
+						getSnapshot: () => ({ ids: ["s-parent", "s-child", "s-flat"], byId: {}, phase: "ready" }),
+						subscribe: () => () => {},
+					},
+				},
+				locale: { register: () => () => {}, bind: () => (k) => k },
+				slots: { inject: (_t, eff) => { eff?.(); return () => {}; }, register: () => () => {}, entries: () => [{ children: {} }] },
+				effect: (fn) => { const d = fn(); if (typeof d === "function") cleanups.push(d); },
+				get: (name) => {
+					if (name === "remote.workspaceRegistry") {
+						return {
+							archivedWorkspaces: async () => ({ ok: true, value: { archivedWorkspaces: [...archivedWorkspacesList] } }),
+							archiveWorkspace: async ({ workspaceId }) => {
+								archivedWorkspacesList.push({ workspaceId, archivedAt: 300 });
+								return { ok: true, value: { archivedWorkspaces: [...archivedWorkspacesList] } };
+							},
+							unarchiveWorkspace: async ({ workspaceId }) => ({ ok: true, value: { archivedWorkspaces: archivedWorkspacesList.filter((e) => e.workspaceId !== workspaceId) } }),
+						};
+					}
+					if (name === "contextMenus") return { register: (def) => { registeredMenus.push(def); return () => {}; } };
+					return undefined;
+				},
+			};
+			await bundle.apply(fakeContext);
+			await new Promise((r) => setTimeout(r, 20));
+
+			assert.ok(globalThis.document.querySelector('style[data-plugin-css="dsh-archive-manager/WorkspaceHidden.css"]'));
+			assert.equal(wsParentRow.getAttribute("data-dsham-workspace-hidden"), "true");
+			assert.equal(sParentRow.getAttribute("data-dsham-workspace-hidden"), "true");
+			assert.equal(ovParentRow.getAttribute("data-dsham-workspace-hidden"), "true");
+			assert.equal(wsChildRow.getAttribute("data-dsham-workspace-hidden"), null);
+			assert.equal(sChildRow.getAttribute("data-dsham-workspace-hidden"), null);
+			// treeSection 内含未归档子工作区 w-child，不得隐藏整块 section
+			assert.equal(treeSection.getAttribute("data-dsham-workspace-hidden"), null);
+			// flatSection 仅含已归档工作区 w-flat，整块 section 同步隐藏
+			assert.equal(flatSection.getAttribute("data-dsham-workspace-hidden"), "true");
+			assert.equal(wsFlatRow.getAttribute("data-dsham-workspace-hidden"), "true");
+			assert.equal(sFlatRow.getAttribute("data-dsham-workspace-hidden"), "true");
+
+			// 通过菜单归档子工作区 w-child 后，整棵树均已归档，treeSection 随之隐藏
+			const hideMenu = registeredMenus.find((m) => m.id === "archive-manager.workspace-archive");
+			await hideMenu.resolve({ workspaceId: "w-child", path: "/tmp/p/sub", displayTitle: "Child" })[0].run();
+			await new Promise((r) => setTimeout(r, 20));
+			assert.equal(wsChildRow.getAttribute("data-dsham-workspace-hidden"), "true");
+			assert.equal(treeSection.getAttribute("data-dsham-workspace-hidden"), "true");
+
+			for (const c of cleanups) c();
+			assert.equal(wsParentRow.getAttribute("data-dsham-workspace-hidden"), null);
+			assert.equal(treeSection.getAttribute("data-dsham-workspace-hidden"), null);
+			assert.equal(globalThis.document.querySelector('style[data-plugin-css="dsh-archive-manager/WorkspaceHidden.css"]'), null);
+		} finally {
+			globalThis.document = previous.document;
+			globalThis.MutationObserver = previous.observer;
+			globalThis.requestAnimationFrame = previous.raf;
+			globalThis.cancelAnimationFrame = previous.cancelRaf;
+		}
+	});

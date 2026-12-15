@@ -106,7 +106,9 @@ Open **Sidebar → Plugins → `Archive Manager`** to configure:
 | Action | How to do it |
 | --- | --- |
 | **Archive sessions** | Choose **Archive session** from a sidebar session menu, or select sessions on **Unarchived** for batch archiving |
-| **Archive workspace / group** | Choose **Archive workspace** in the sidebar workspace menu, or use the **…** menu on a project group in **Unarchived** (ignores search filters) |
+| **Archive all project chats** | Choose **Archive all conversations** in the sidebar workspace menu, or use the **…** menu on a project group in **Unarchived** (ignores search filters) |
+| **Archive workspace** | Choose **Archive workspace** in the sidebar workspace menu to hide it from the sidebar without deleting host records or altering session ownership/archive states; re-adding the folder or opening an unarchived session restores it automatically |
+| **Workspaces tab & history recovery** | Under **Settings → Archived sessions → Workspaces**, restore archived workspaces, reattach unlinked historical sessions to existing workspaces, or recreate workspaces and recover history from directories that still exist on disk |
 | **Search & filter** | Search matches both titles and message bodies; combine **Favorites only**, sort order, project filter, and date range (calendar popover supports presets and keyboard navigation) |
 | **Quick preview** | Click a match snippet or **More → Quick preview** to inspect context with highlights without restoring |
 | **View or restore chats** | Click a title to read and continue chatting while keeping it archived; click restore or **More → Restore and open** to unarchive |

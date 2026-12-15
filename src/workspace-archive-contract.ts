@@ -41,6 +41,7 @@ export interface RestoreWorkspaceHistoryResult {
   unarchivedWorkspace: boolean;
   restoredSessionIds: string[];
   skippedSessionIds: string[];
+  failedSessionIds: string[];
 }
 
 function checkedString(value: unknown, field: string, maxLength = 4096): string {
@@ -161,12 +162,16 @@ export const restoreWorkspaceHistoryResultSchema = {
         throw new TypeError(`${key} must be a string array`);
       }
     }
+    if (val.failedSessionIds !== undefined && (!Array.isArray(val.failedSessionIds) || (val.failedSessionIds as unknown[]).some((id) => typeof id !== "string"))) {
+      throw new TypeError("failedSessionIds must be a string array");
+    }
     return {
       workspaceId,
       created: val.created,
       unarchivedWorkspace: val.unarchivedWorkspace,
       restoredSessionIds: [...(val.restoredSessionIds as string[])],
       skippedSessionIds: [...(val.skippedSessionIds as string[])],
+      failedSessionIds: Array.isArray(val.failedSessionIds) ? [...(val.failedSessionIds as string[])] : [],
     };
   },
 };

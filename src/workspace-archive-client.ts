@@ -176,6 +176,8 @@ export function shouldHideGroupSection(
 }
 
 export interface SessionActivityCandidate {
+	id?: string;
+	parentId?: string;
 	running?: boolean;
 	runningSubagentCount?: number;
 	pendingInteraction?: unknown;
@@ -183,20 +185,90 @@ export interface SessionActivityCandidate {
 	blank?: boolean;
 }
 
+export interface SessionStatusActivityCandidate {
+	running?: boolean;
+	pendingInteraction?: unknown;
+}
+
+export interface WorkspaceActiveSessionOptions {
+	pendingMap?: ReadonlyMap<string, unknown>;
+	statusMap?: ReadonlyMap<string, SessionStatusActivityCandidate>;
+	projectionsBySession?: Readonly<Record<string, { values?: { subagentCatalog?: readonly { id?: string; mode?: string }[] } } | undefined>>;
+}
+
+function isSubagentCandidateActive(
+	childId: string,
+	byId: Readonly<Record<string, SessionActivityCandidate | undefined>>,
+	pendingMap?: ReadonlyMap<string, unknown>,
+	statusMap?: ReadonlyMap<string, SessionStatusActivityCandidate>,
+): boolean {
+	const child = byId[childId];
+	const status = statusMap?.get(childId);
+	return Boolean(
+		(status?.running ?? child?.running) === true
+		|| child?.pendingInteraction != null
+		|| status?.pendingInteraction != null
+		|| pendingMap?.has(childId),
+	);
+}
+
 export function collectWorkspaceActiveSessionIds(
 	workspace: { sessionIds: readonly string[] } | undefined,
 	byId: Readonly<Record<string, SessionActivityCandidate | undefined>>,
-	pendingMap?: ReadonlyMap<string, unknown>,
+	pendingOrOptions?: ReadonlyMap<string, unknown> | WorkspaceActiveSessionOptions,
 ): string[] {
 	if (workspace === undefined) return [];
+	const options: WorkspaceActiveSessionOptions =
+		pendingOrOptions && typeof (pendingOrOptions as ReadonlyMap<string, unknown>).has === "function"
+			? { pendingMap: pendingOrOptions as ReadonlyMap<string, unknown> }
+			: ((pendingOrOptions as WorkspaceActiveSessionOptions | undefined) ?? {});
+	const { pendingMap, statusMap, projectionsBySession } = options;
+
+	const workspaceSessionSet = new Set(workspace.sessionIds);
+	const activeParents = new Set<string>();
+	const externalChildIdsByParent = new Map<string, Set<string>>();
+
+	for (const sessionId of workspace.sessionIds) {
+		const catalog = projectionsBySession?.[sessionId]?.values?.subagentCatalog;
+		if (!Array.isArray(catalog)) continue;
+		for (const child of catalog) {
+			if (!child?.id) continue;
+			if (child.mode === "external") {
+				let ext = externalChildIdsByParent.get(sessionId);
+				if (ext === undefined) {
+					ext = new Set<string>();
+					externalChildIdsByParent.set(sessionId, ext);
+				}
+				ext.add(child.id);
+				continue;
+			}
+			if (isSubagentCandidateActive(child.id, byId, pendingMap, statusMap)) {
+				activeParents.add(sessionId);
+			}
+		}
+	}
+
+	// 兼容未投影 subagentCatalog 的宿主版本：通过 byId[].parentId 汇总仍在运行/待交互的子代理
+	for (const [childId, candidate] of Object.entries(byId)) {
+		const parentId = candidate?.parentId;
+		if (!parentId || !workspaceSessionSet.has(parentId)) continue;
+		if (externalChildIdsByParent.get(parentId)?.has(childId)) continue;
+		if (isSubagentCandidateActive(childId, byId, pendingMap, statusMap)) {
+			activeParents.add(parentId);
+		}
+	}
+
 	const active: string[] = [];
 	for (const sessionId of workspace.sessionIds) {
 		const session = byId[sessionId];
+		const status = statusMap?.get(sessionId);
 		const busy = Boolean(
-			session?.running
+			(status?.running ?? session?.running) === true
 			|| (session?.runningSubagentCount ?? 0) > 0
 			|| session?.pendingInteraction != null
-			|| pendingMap?.has(sessionId),
+			|| status?.pendingInteraction != null
+			|| pendingMap?.has(sessionId)
+			|| activeParents.has(sessionId),
 		);
 		if (busy) active.push(sessionId);
 	}

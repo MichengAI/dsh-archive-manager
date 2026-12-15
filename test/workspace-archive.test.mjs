@@ -109,3 +109,43 @@ test("collectWorkspaceActiveSessionIds 与 visibleWorkspaceSessionCount 识别�
 	assert.deepEqual(active.sort(), ["s-pending", "s-run", "s-sub"]);
 	assert.equal(visibleWorkspaceSessionCount(workspace, byId, new Set(["s-arch"])), 4);
 });
+
+test("collectWorkspaceActiveSessionIds 能通过 statusMap、pendingMap 与 subagentCatalog/parentId 识别宿主真实活动态", () => {
+	const workspace = { workspaceId: "ws-b", sessionIds: ["s-parent-cat", "s-parent-pid", "s-status-run", "s-ui-pend", "s-idle", "s-ext-parent"] };
+	// 宿主真实 SessionSummary 不携带 runningSubagentCount / pendingInteraction
+	const byId = {
+		"s-parent-cat": { id: "s-parent-cat", running: false },
+		"s-parent-pid": { id: "s-parent-pid", running: false },
+		"s-status-run": { id: "s-status-run", running: false },
+		"s-ui-pend": { id: "s-ui-pend", running: false },
+		"s-idle": { id: "s-idle", running: false },
+		"s-ext-parent": { id: "s-ext-parent", running: false },
+		// 子代理不在 workspace.sessionIds 中
+		"sub-cat-run": { id: "sub-cat-run", parentId: "s-parent-cat", origin: "subagent", running: false },
+		"sub-pid-run": { id: "sub-pid-run", parentId: "s-parent-pid", origin: "subagent", running: true },
+		"sub-ext": { id: "sub-ext", parentId: "s-ext-parent", origin: "subagent", running: true },
+		"sub-idle": { id: "sub-idle", parentId: "s-idle", origin: "subagent", running: false },
+	};
+	const statusMap = new Map([
+		["s-status-run", { running: true }],
+		["sub-cat-run", { running: true }],
+	]);
+	const pendingMap = new Map([
+		["s-ui-pend", { kind: "approval" }],
+	]);
+	const projectionsBySession = {
+		"s-parent-cat": { values: { subagentCatalog: [{ id: "sub-cat-run", mode: "local" }] } },
+		"s-ext-parent": { values: { subagentCatalog: [{ id: "sub-ext", mode: "external" }] } },
+	};
+	const active = collectWorkspaceActiveSessionIds(workspace, byId, {
+		statusMap,
+		pendingMap,
+		projectionsBySession,
+	});
+	assert.deepEqual(
+		active.sort(),
+		["s-parent-cat", "s-parent-pid", "s-status-run", "s-ui-pend"],
+	);
+	assert.equal(active.includes("s-idle"), false);
+	assert.equal(active.includes("s-ext-parent"), false);
+});

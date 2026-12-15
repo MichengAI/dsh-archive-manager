@@ -106,7 +106,9 @@ Abra **Barra lateral → Plugins → `Archive Manager`** para configurar:
 | Ação | Como fazer |
 | --- | --- |
 | **Arquivar sessões** | Escolha **Arquivar sessão** no menu de contexto da barra lateral, ou selecione sessões em **Não arquivadas** para arquivar em lote |
-| **Arquivar espaço / grupo** | Escolha **Arquivar espaço de trabalho** no menu do espaço, ou use o menu **…** de um grupo em **Não arquivadas** (ignora filtros de busca) |
+| **Arquivar todas as conversas do projeto** | Escolha **Arquivar todas as conversas** no menu do espaço, ou use o menu **…** de um grupo em **Não arquivadas** (ignora filtros de busca) |
+| **Arquivar espaço de trabalho** | Escolha **Arquivar espaço de trabalho** no menu do espaço para ocultá-lo da barra lateral sem apagar registros do host nem alterar o vínculo ou estado das sessões; adicionar novamente a pasta ou abrir uma sessão não arquivada o restaura automaticamente |
+| **Aba Espaços de trabalho e histórico** | Em **Configurações → Sessões arquivadas → Espaços de trabalho**, restaure espaços arquivados, revincule sessões históricas não vinculadas a espaços existentes ou recrie espaços a partir de pastas locais existentes para recuperar o histórico |
 | **Buscar e filtrar** | A busca cobre títulos e mensagens; combine **Apenas favoritas**, ordenação, projeto e intervalo de datas (calendário com predefinições e navegação por teclado) |
 | **Pré-visualização rápida** | Clique em um trecho encontrado ou em **Mais ações → Pré-visualização rápida** para ver o contexto sem restaurar |
 | **Visualizar ou restaurar** | Clique no título para ler e continuar conversando mantendo arquivada; clique em restaurar ou **Mais ações → Restaurar e abrir** |

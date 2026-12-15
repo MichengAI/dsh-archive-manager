@@ -106,7 +106,9 @@ Ouvrez **Barre latérale → Plugins → `Archive Manager`** pour configurer :
 | Action | Procédure |
 | --- | --- |
 | **Archiver des sessions** | Choisissez **Archiver la session** dans le menu contextuel de la barre latérale, ou sélectionnez des sessions dans **Non archivées** pour un archivage par lot |
-| **Archiver un espace / groupe** | Choisissez **Archiver l'espace de travail** dans le menu de l'espace, ou utilisez le menu **…** d'un groupe dans **Non archivées** (ignore les filtres de recherche) |
+| **Archiver toutes les discussions du projet** | Choisissez **Archiver toutes les discussions** dans le menu de l'espace, ou utilisez le menu **…** d'un groupe dans **Non archivées** (ignore les filtres de recherche) |
+| **Archiver l'espace de travail** | Choisissez **Archiver l'espace de travail** dans le menu de l'espace pour le masquer de la barre latérale sans supprimer les enregistrements hôtes ni modifier l'appartenance ou l'état des sessions ; réajouter le dossier ou ouvrir une session non archivée le restaure automatiquement |
+| **Onglet Espaces de travail et historique** | Dans **Paramètres → Sessions archivées → Espaces de travail**, restaurez des espaces archivés, réassociez d'anciennes sessions non liées ou recréez un espace depuis un dossier local existant pour en récupérer l'historique |
 | **Rechercher et filtrer** | La recherche couvre titres et corps de messages ; combinez **Favoris uniquement**, tri, filtre par projet et plage de dates (le calendrier inclut préréglages et navigation clavier) |
 | **Aperçu rapide** | Cliquez sur un extrait ou **Plus d'actions → Aperçu rapide** pour inspecter le contexte sans restaurer |
 | **Consulter ou restaurer** | Cliquez sur le titre pour lire et poursuivre la discussion tout en la gardant archivée ; cliquez sur restaurer ou **Plus d'actions → Restaurer et ouvrir** |

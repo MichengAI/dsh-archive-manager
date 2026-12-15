@@ -1765,6 +1765,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		const matchedGroup = reattachableGroups.find((group) => group.workspaceId === entity.id);
 		const restoredSessionIds: string[] = [];
 		const skippedSessionIds: string[] = [];
+		const failedSessionIds: string[] = [];
 		if (matchedGroup !== void 0) {
 			const visibleHeaders: Header[] = [];
 			for (const header of matchedGroup.headers) {
@@ -1781,7 +1782,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 					await entity.attachSession(header.id as never);
 					restoredSessionIds.push(header.id);
 				} catch {
-					skippedSessionIds.push(header.id);
+					failedSessionIds.push(header.id);
 				}
 			}
 		}
@@ -1792,6 +1793,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			unarchivedWorkspace,
 			restoredSessionIds,
 			skippedSessionIds,
+			failedSessionIds,
 		};
 	}
 	async collectDetachedWorkspaceGroups() {

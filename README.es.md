@@ -106,7 +106,9 @@ Abra **Barra lateral → Plugins → `Archive Manager`** para ajustar:
 | Acción | Cómo hacerlo |
 | --- | --- |
 | **Archivar sesiones** | Elija **Archivar sesión** en el menú contextual de la barra lateral, o seleccione sesiones en **No archivados** para archivar en lote |
-| **Archivar espacio / grupo** | Elija **Archivar espacio de trabajo** en el menú del espacio, o use el menú **…** de un grupo en **No archivados** (ignora los filtros de búsqueda) |
+| **Archivar todas las sesiones del proyecto** | Elija **Archivar todas las conversaciones** en el menú del espacio, o use el menú **…** de un grupo en **No archivados** (ignora los filtros de búsqueda) |
+| **Archivar espacio de trabajo** | Elija **Archivar espacio de trabajo** en el menú del espacio para ocultarlo de la barra lateral sin borrar registros del host ni alterar la pertenencia o el estado de las sesiones; vuelve a mostrarse automáticamente al volver a añadir la carpeta o abrir una sesión no archivada |
+| **Pestaña Espacios de trabajo e historial** | En **Configuración → Sesiones archivadas → Espacios de trabajo**, restaure espacios archivados, vuelva a vincular sesiones históricas sin asociar o recree espacios desde directorios locales existentes para recuperar su historial |
 | **Buscar y filtrar** | La búsqueda cubre títulos y mensajes; combine **Solo favoritos**, ordenación, proyecto y rango de fechas (el calendario incluye preajustes y navegación por teclado) |
 | **Vista previa rápida** | Haga clic en un fragmento coincidente o en **Más acciones → Vista previa rápida** para revisar el contexto sin restaurar |
 | **Ver o restaurar chats** | Haga clic en el título para leer y seguir conversando mientras permanece archivada; pulse restaurar o **Más acciones → Restaurar y abrir** para desarchivar |

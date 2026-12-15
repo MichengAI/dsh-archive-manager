@@ -14,7 +14,7 @@ import type { DeletedWorkspaceDiagnosis, DeletedWorkspaceResidual } from "./dele
 import { workspaceArchiveInvocations } from "./workspace-archive-contract.js";
 import type { ArchivedWorkspacesState, ReattachableWorkspaceGroup, ReattachableWorkspacesDiagnosis, RestoreWorkspaceHistoryResult } from "./workspace-archive-contract.js";
 import { createArchivedWorkspaceStore, partitionWorkspaceRowVisibility, shouldHideGroupSection, collectWorkspaceActiveSessionIds, visibleWorkspaceSessionCount } from "./workspace-archive-client.js";
-import type { ArchivedWorkspaceStore } from "./workspace-archive-client.js";
+import type { ArchivedWorkspaceStore, SessionActivityCandidate, SessionStatusActivityCandidate } from "./workspace-archive-client.js";
 import { createCacheRebuildController } from "./cache-rebuild-client.js";
 import type { CacheRepairState } from "./cache-rebuild-client.js";
 import { allowArchivedNavigation, openArchivedConversation, formatArchiveNavigationError, ArchiveNavigationError, currentSessionId, captureDeleteViewState, clearDeletedSessionView } from "./archive-experience.js";
@@ -1262,10 +1262,26 @@ export function startArchiveClient(require: HostRequire) {
 					const res = await restoreWorkspaceHistory({ cwd });
 					if (!navigationActive.current) return;
 					loadDeletedWorkspaces();
-					if (mode === "reattach") {
-						setNotice(t("archives.workspacesReattachSuccess", { name: title, n: res.restoredSessionIds.length }));
+					const restoredCount = res.restoredSessionIds.length;
+					const failedCount = res.failedSessionIds?.length ?? 0;
+					if (failedCount > 0) {
+						if (mode === "reattach") {
+							setError(
+								restoredCount > 0
+									? t("archives.workspacesReattachPartial", { name: title, restored: restoredCount, failed: failedCount })
+									: t("archives.workspacesReattachFailed", { name: title, n: failedCount }),
+							);
+						} else {
+							setError(
+								restoredCount > 0
+									? t("archives.workspacesRestoreHistoryPartial", { name: title, restored: restoredCount, failed: failedCount })
+									: t("archives.workspacesRestoreHistoryFailed", { name: title, n: failedCount }),
+							);
+						}
+					} else if (mode === "reattach") {
+						setNotice(t("archives.workspacesReattachSuccess", { name: title, n: restoredCount }));
 					} else {
-						setNotice(t("archives.workspacesRestoreHistorySuccess", { name: title, n: res.restoredSessionIds.length }));
+						setNotice(t("archives.workspacesRestoreHistorySuccess", { name: title, n: restoredCount }));
 					}
 				} catch (reason) {
 					if (navigationActive.current) setError(errorMessage(reason));
@@ -3149,7 +3165,11 @@ export function startArchiveClient(require: HostRequire) {
 			"archives.workspacesReattach": "重新关联会话",
 			"archives.workspacesReattachBadge": "已有工作区（{n} 条未关联）",
 			"archives.workspacesReattachSuccess": "已为“{name}”重新关联 {n} 条历史会话。",
+			"archives.workspacesReattachPartial": "已为“{name}”重新关联 {restored} 条历史会话，另有 {failed} 条关联失败。",
+			"archives.workspacesReattachFailed": "无法为“{name}”重新关联历史会话（{n} 条失败）。",
 			"archives.workspacesRestoreHistorySuccess": "已恢复工作区“{name}”并找回 {n} 条历史会话。",
+			"archives.workspacesRestoreHistoryPartial": "已恢复工作区“{name}”并找回 {restored} 条历史会话，另有 {failed} 条关联失败。",
+			"archives.workspacesRestoreHistoryFailed": "已恢复工作区“{name}”，但 {n} 条历史会话关联失败。",
 			"date.ymd": "{y}年{m}月{d}日",
 		};
 		/** English dictionary, checked complete against the zh key set. */
@@ -3290,7 +3310,11 @@ export function startArchiveClient(require: HostRequire) {
 			"archives.workspacesReattach": "Reattach sessions",
 			"archives.workspacesReattachBadge": "Workspace present ({n} unlinked)",
 			"archives.workspacesReattachSuccess": "Reattached {n} historical session(s) to “{name}”.",
+			"archives.workspacesReattachPartial": "Reattached {restored} historical session(s) to “{name}”, but {failed} failed.",
+			"archives.workspacesReattachFailed": "Failed to reattach {n} historical session(s) to “{name}”.",
 			"archives.workspacesRestoreHistorySuccess": "Restored workspace “{name}” with {n} historical session(s).",
+			"archives.workspacesRestoreHistoryPartial": "Restored workspace “{name}” with {restored} historical session(s), but {failed} failed.",
+			"archives.workspacesRestoreHistoryFailed": "Restored workspace “{name}”, but {n} historical session(s) failed to attach.",
 			"date.ymd": "{y}-{m}-{d}",
 		};
 		const ru = {
@@ -3430,7 +3454,11 @@ export function startArchiveClient(require: HostRequire) {
 			"archives.workspacesReattach": "Привязать сессии",
 			"archives.workspacesReattachBadge": "Область есть (несвязанных: {n})",
 			"archives.workspacesReattachSuccess": "К «{name}» привязано исторических сессий: {n}.",
+			"archives.workspacesReattachPartial": "К «{name}» привязано исторических сессий: {restored}, не удалось привязать: {failed}.",
+			"archives.workspacesReattachFailed": "Не удалось привязать исторические сессии к «{name}» (ошибок: {n}).",
 			"archives.workspacesRestoreHistorySuccess": "Рабочая область «{name}» восстановлена ({n} сессий).",
+			"archives.workspacesRestoreHistoryPartial": "Рабочая область «{name}» восстановлена (сессий: {restored}), но не удалось привязать: {failed}.",
+			"archives.workspacesRestoreHistoryFailed": "Рабочая область «{name}» восстановлена, но не удалось привязать исторических сессий: {n}.",
 			"date.ymd": "{y}-{m}-{d}",
 		};
 		const ja = {
@@ -3568,7 +3596,11 @@ export function startArchiveClient(require: HostRequire) {
 			"archives.workspacesReattach": "セッションを再関連付け",
 			"archives.workspacesReattachBadge": "既存ワークスペース（未関連付け {n} 件）",
 			"archives.workspacesReattachSuccess": "「{name}」に {n} 件の履歴セッションを再関連付けしました。",
+			"archives.workspacesReattachPartial": "「{name}」に {restored} 件の履歴セッションを再関連付けしましたが、{failed} 件に失敗しました。",
+			"archives.workspacesReattachFailed": "「{name}」への履歴セッションの再関連付けに失敗しました（{n} 件失敗）。",
 			"archives.workspacesRestoreHistorySuccess": "ワークスペース「{name}」と {n} 件の履歴セッションを復元しました。",
+			"archives.workspacesRestoreHistoryPartial": "ワークスペース「{name}」と {restored} 件の履歴セッションを復元しましたが、{failed} 件の関連付けに失敗しました。",
+			"archives.workspacesRestoreHistoryFailed": "ワークスペース「{name}」は復元されましたが、{n} 件の履歴セッションの関連付けに失敗しました。",
 			"date.ymd": "{y}年{m}月{d}日",
 		};
 
@@ -3707,7 +3739,11 @@ export function startArchiveClient(require: HostRequire) {
 			"archives.workspacesReattach": "Volver a vincular sesiones",
 			"archives.workspacesReattachBadge": "Espacio existente ({n} sin vincular)",
 			"archives.workspacesReattachSuccess": "Se volvieron a vincular {n} sesión(es) histórica(s) a “{name}”.",
+			"archives.workspacesReattachPartial": "Se volvieron a vincular {restored} sesión(es) histórica(s) a “{name}”, pero fallaron {failed}.",
+			"archives.workspacesReattachFailed": "No se pudieron volver a vincular {n} sesión(es) histórica(s) a “{name}”.",
 			"archives.workspacesRestoreHistorySuccess": "Se restauró el espacio de trabajo “{name}” con {n} sesión(es) histórica(s).",
+			"archives.workspacesRestoreHistoryPartial": "Se restauró el espacio de trabajo “{name}” con {restored} sesión(es) histórica(s), pero fallaron {failed}.",
+			"archives.workspacesRestoreHistoryFailed": "Se restauró el espacio de trabajo “{name}”, pero no se pudieron vincular {n} sesión(es) histórica(s).",
 			"date.ymd": "{d}/{m}/{y}",
 		};
 
@@ -3846,7 +3882,11 @@ export function startArchiveClient(require: HostRequire) {
 			"archives.workspacesReattach": "Réassocier les sessions",
 			"archives.workspacesReattachBadge": "Espace présent ({n} non associées)",
 			"archives.workspacesReattachSuccess": "{n} session(s) historique(s) réassociée(s) à « {name} ».",
+			"archives.workspacesReattachPartial": "{restored} session(s) historique(s) réassociée(s) à « {name} », mais {failed} ont échoué.",
+			"archives.workspacesReattachFailed": "Échec de la réassociation de {n} session(s) historique(s) à « {name} ».",
 			"archives.workspacesRestoreHistorySuccess": "Espace de travail « {name} » restauré avec {n} session(s) historique(s).",
+			"archives.workspacesRestoreHistoryPartial": "Espace de travail « {name} » restauré avec {restored} session(s) historique(s), mais {failed} ont échoué.",
+			"archives.workspacesRestoreHistoryFailed": "Espace de travail « {name} » restauré, mais l'association de {n} session(s) historique(s) a échoué.",
 			"date.ymd": "{d}/{m}/{y}",
 		};
 
@@ -3985,7 +4025,11 @@ export function startArchiveClient(require: HostRequire) {
 			"archives.workspacesReattach": "Sitzungen verknüpfen",
 			"archives.workspacesReattachBadge": "Arbeitsbereich vorhanden ({n} unverknüpft)",
 			"archives.workspacesReattachSuccess": "{n} historische Sitzung(en) wieder mit „{name}“ verknüpft.",
+			"archives.workspacesReattachPartial": "{restored} historische Sitzung(en) wieder mit „{name}“ verknüpft, {failed} fehlgeschlagen.",
+			"archives.workspacesReattachFailed": "Verknüpfen von {n} historischen Sitzung(en) mit „{name}“ fehlgeschlagen.",
 			"archives.workspacesRestoreHistorySuccess": "Arbeitsbereich „{name}“ mit {n} historischen Sitzung(en) wiederhergestellt.",
+			"archives.workspacesRestoreHistoryPartial": "Arbeitsbereich „{name}“ mit {restored} historischen Sitzung(en) wiederhergestellt, {failed} fehlgeschlagen.",
+			"archives.workspacesRestoreHistoryFailed": "Arbeitsbereich „{name}“ wiederhergestellt, aber Verknüpfen von {n} historischen Sitzung(en) fehlgeschlagen.",
 			"date.ymd": "{d}.{m}.{y}",
 		};
 
@@ -4124,7 +4168,11 @@ export function startArchiveClient(require: HostRequire) {
 			"archives.workspacesReattach": "Revincular sessões",
 			"archives.workspacesReattachBadge": "Espaço presente ({n} não vinculadas)",
 			"archives.workspacesReattachSuccess": "{n} sessão(ões) histórica(s) revinculada(s) a “{name}”.",
+			"archives.workspacesReattachPartial": "{restored} sessão(ões) histórica(s) revinculada(s) a “{name}”, mas {failed} falharam.",
+			"archives.workspacesReattachFailed": "Falha ao revincular {n} sessão(ões) histórica(s) a “{name}”.",
 			"archives.workspacesRestoreHistorySuccess": "Espaço de trabalho “{name}” restaurado com {n} sessão(ões) histórica(s).",
+			"archives.workspacesRestoreHistoryPartial": "Espaço de trabalho “{name}” restaurado com {restored} sessão(ões) histórica(s), mas {failed} falharam.",
+			"archives.workspacesRestoreHistoryFailed": "Espaço de trabalho “{name}” restaurado, mas {n} sessão(ões) histórica(s) falharam ao vincular.",
 			"date.ymd": "{d}/{m}/{y}",
 		};
 		//#endregion
@@ -4694,13 +4742,15 @@ export function startArchiveClient(require: HostRequire) {
                     const sessSnap = ctx.sessions.list?.getSnapshot?.();
                     const wsSnap = ctx.workspaces.list?.getSnapshot?.();
                     const nextCurrent = currentSessionId(sessSnap);
-                    if (nextCurrent !== undefined && nextCurrent !== lastCurrentSession) {
+                    if (nextCurrent !== lastCurrentSession) {
                         lastCurrentSession = nextCurrent;
-                        const archivedSet = new Set(wsSnap?.archivedSessionIds ?? []);
-                        if (!archivedSet.has(nextCurrent)) {
-                            const owner = (wsSnap?.items ?? []).find((item) => item.sessionIds.includes(nextCurrent));
-                            if (owner && archivedWorkspaceStore.isArchived(owner.workspaceId)) {
-                                void archivedWorkspaceStore.unarchive(owner.workspaceId).catch(() => {});
+                        if (nextCurrent !== undefined) {
+                            const archivedSet = new Set(wsSnap?.archivedSessionIds ?? []);
+                            if (!archivedSet.has(nextCurrent)) {
+                                const owner = (wsSnap?.items ?? []).find((item) => item.sessionIds.includes(nextCurrent));
+                                if (owner && archivedWorkspaceStore.isArchived(owner.workspaceId)) {
+                                    void archivedWorkspaceStore.unarchive(owner.workspaceId).catch(() => {});
+                                }
                             }
                         }
                     }
@@ -4964,6 +5014,28 @@ export function startArchiveClient(require: HostRequire) {
 			function showToast(text: string, tone: "success" | "danger" = "success") {
 				globalToast = { text, tone, seq: Date.now() };
 				for (const listener of toastListeners) listener();
+			}
+			function collectWorkspaceActiveIds(workspace: { sessionIds: readonly string[] } | undefined): string[] {
+				const sessSnap = ctx.sessions.list?.getSnapshot?.() as {
+					byId?: Record<string, SessionActivityCandidate | undefined>;
+					projectionsBySession?: Record<string, { values?: { subagentCatalog?: readonly { id?: string; mode?: string }[] } } | undefined>;
+				} | undefined;
+				// 可选读取 uiSession 的待交互与统一状态表；绝不写入 inject，以免破坏 0.2.2-rc.1 等未含 ui-session-status 的早期宿主。
+				const uiSession = (() => {
+					try {
+						return (ctx as unknown as { get?: (name: string) => unknown }).get?.("uiSession") as {
+							pendingInteractions?: { getSnapshot?: () => ReadonlyMap<string, unknown> };
+							sessionStatus?: { getSnapshot?: () => ReadonlyMap<string, SessionStatusActivityCandidate> };
+						} | undefined;
+					} catch {
+						return undefined;
+					}
+				})();
+				return collectWorkspaceActiveSessionIds(workspace, sessSnap?.byId ?? {}, {
+					pendingMap: uiSession?.pendingInteractions?.getSnapshot?.(),
+					statusMap: uiSession?.sessionStatus?.getSnapshot?.(),
+					projectionsBySession: sessSnap?.projectionsBySession,
+				});
 			}
 			async function archiveWorkspaceAndClearView(workspaceId: string, title?: string) {
 				await archivedWorkspaceStore.archive(workspaceId);
@@ -5943,8 +6015,7 @@ export function startArchiveClient(require: HostRequire) {
 							e.preventDefault();
 							e.stopPropagation();
 							document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-							const sessionMap = ctx.sessions.list?.getSnapshot?.()?.byId ?? {};
-							const activeIds = collectWorkspaceActiveSessionIds(wsItem, sessionMap);
+							const activeIds = collectWorkspaceActiveIds(wsItem);
 							if (activeIds.length > 0) {
 								publishArchiveWsTarget({
 									mode: "hide",
@@ -6292,8 +6363,7 @@ export function startArchiveClient(require: HostRequire) {
 								run: () => {
 									const latestItems = ctx.workspaces.list?.getSnapshot?.()?.items ?? [];
 									const latestWs = latestItems.find((item) => item.workspaceId === workspaceId) ?? workspace;
-									const latestMap = ctx.sessions.list?.getSnapshot?.()?.byId ?? {};
-									const activeIds = collectWorkspaceActiveSessionIds(latestWs, latestMap);
+									const activeIds = collectWorkspaceActiveIds(latestWs);
 									const resolvedTitle = displayTitle || latestWs?.title || workspaceId;
 									if (activeIds.length > 0) {
 										publishArchiveWsTarget({

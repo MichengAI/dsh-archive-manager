@@ -2667,4 +2667,32 @@ test("diagnoseReattachableWorkspaces 与 restoreWorkspaceHistory 支持新建恢
 
 	// 4) 本地目录不存在时拒绝恢复
 	await assert.rejects(registry.restoreWorkspaceHistory({ cwd: join(env.root, "not-exists-dir") }), /目录不存在|not.*exist|directory/i);
+
+	// 5) restoreWorkspaceHistory 将隐藏会话计入 skippedSessionIds，将 attachSession 异常计入 failedSessionIds
+	const failDir = "D:\\\\restore-attach-fail";
+	const sFailVis1 = SID(609);
+	const sFailVis2 = SID(610);
+	const sFailHidden = SID(611);
+	const envFail = buildRoot({
+		headers: [
+			header(sFailVis1, failDir, { createdAt: 100 }),
+			header(sFailVis2, failDir, { createdAt: 200 }),
+			header(sFailHidden, failDir, { parentSession: sFailVis1, origin: "subagent", createdAt: 300 }),
+		],
+		workspaces: {
+			[A]: workspace(failDir, []),
+		},
+	});
+	const realFailDir = envFail.persistence.headers.find((h) => h.id === sFailVis1).cwd;
+	const regFail = await mountWorkspaceRegistry(envFail);
+	const entityA = regFail.get(A);
+	const origAttach = entityA.attachSession.bind(entityA);
+	entityA.attachSession = async (sid) => {
+		if (sid === sFailVis2) throw new Error("attach boom");
+		return origAttach(sid);
+	};
+	const resPartial = await regFail.restoreWorkspaceHistory({ cwd: realFailDir });
+	assert.deepEqual(resPartial.restoredSessionIds, [sFailVis1]);
+	assert.deepEqual(resPartial.skippedSessionIds, [sFailHidden]);
+	assert.deepEqual(resPartial.failedSessionIds, [sFailVis2]);
 });
