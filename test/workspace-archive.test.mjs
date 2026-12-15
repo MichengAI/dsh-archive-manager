@@ -123,12 +123,15 @@ test("collectWorkspaceActiveSessionIds 能通过 statusMap、pendingMap 与 suba
 		// 子代理不在 workspace.sessionIds 中
 		"sub-cat-run": { id: "sub-cat-run", parentId: "s-parent-cat", origin: "subagent", running: false },
 		"sub-pid-run": { id: "sub-pid-run", parentId: "s-parent-pid", origin: "subagent", running: true },
-		"sub-ext": { id: "sub-ext", parentId: "s-ext-parent", origin: "subagent", running: true },
 		"sub-idle": { id: "sub-idle", parentId: "s-idle", origin: "subagent", running: false },
+		// fork/rewind 与 side 会话虽有 parentId，但不是 subagent，不应误判为父会话子代理任务
+		"fork-of-idle": { id: "fork-of-idle", parentId: "s-idle", origin: "rewind", running: true },
+		"side-of-idle": { id: "side-of-idle", parentId: "s-idle", origin: "side", running: true },
 	};
 	const statusMap = new Map([
 		["s-status-run", { running: true }],
 		["sub-cat-run", { running: true }],
+		["sub-ext", { running: true }],
 	]);
 	const pendingMap = new Map([
 		["s-ui-pend", { kind: "approval" }],
@@ -144,8 +147,7 @@ test("collectWorkspaceActiveSessionIds 能通过 statusMap、pendingMap 与 suba
 	});
 	assert.deepEqual(
 		active.sort(),
-		["s-parent-cat", "s-parent-pid", "s-status-run", "s-ui-pend"],
+		["s-ext-parent", "s-parent-cat", "s-parent-pid", "s-status-run", "s-ui-pend"],
 	);
 	assert.equal(active.includes("s-idle"), false);
-	assert.equal(active.includes("s-ext-parent"), false);
 });

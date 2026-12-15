@@ -226,33 +226,24 @@ export function collectWorkspaceActiveSessionIds(
 
 	const workspaceSessionSet = new Set(workspace.sessionIds);
 	const activeParents = new Set<string>();
-	const externalChildIdsByParent = new Map<string, Set<string>>();
 
 	for (const sessionId of workspace.sessionIds) {
 		const catalog = projectionsBySession?.[sessionId]?.values?.subagentCatalog;
 		if (!Array.isArray(catalog)) continue;
 		for (const child of catalog) {
 			if (!child?.id) continue;
-			if (child.mode === "external") {
-				let ext = externalChildIdsByParent.get(sessionId);
-				if (ext === undefined) {
-					ext = new Set<string>();
-					externalChildIdsByParent.set(sessionId, ext);
-				}
-				ext.add(child.id);
-				continue;
-			}
+			// 与宿主 runningChildCount 一致：对 subagentCatalog 内全部子代理（含 external）检查状态与待交互
 			if (isSubagentCandidateActive(child.id, byId, pendingMap, statusMap)) {
 				activeParents.add(sessionId);
 			}
 		}
 	}
 
-	// 兼容未投影 subagentCatalog 的宿主版本：通过 byId[].parentId 汇总仍在运行/待交互的子代理
+	// 兼容未投影 subagentCatalog 的宿主版本：仅按 origin === "subagent" 通过 byId[].parentId 汇总，避免 rewind/side 误报
 	for (const [childId, candidate] of Object.entries(byId)) {
 		const parentId = candidate?.parentId;
 		if (!parentId || !workspaceSessionSet.has(parentId)) continue;
-		if (externalChildIdsByParent.get(parentId)?.has(childId)) continue;
+		if (candidate.origin !== "subagent") continue;
 		if (isSubagentCandidateActive(childId, byId, pendingMap, statusMap)) {
 			activeParents.add(parentId);
 		}
