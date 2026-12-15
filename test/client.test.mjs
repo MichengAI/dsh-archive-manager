@@ -2342,6 +2342,88 @@ test("archive-manager.workspace-archive: 归档空闲工作区立即生效并清
 		for (const c of cleanups) c();
 	});
 
+	test("archive-manager.workspace-archive: 真实 Cordis Context 下未 inject uiSession.sessionStatus 时通过 ctx.get 安全读取并响应运行状态", async () => {
+		const { Context, Service } = statics["@deepseek-ai/cordis"];
+		const root = new Context();
+		const registeredMenus = [];
+		const rpcCalls = [];
+		const pendingMap = new Map();
+		const statusMap = new Map([["s1", { running: true }]]);
+		const sessionSnapshot = {
+			ids: ["s1"],
+			byId: { s1: { id: "s1", title: "S1", running: false, retainedBy: { mainView: 1 } } },
+			phase: "ready",
+		};
+		const workspaceSnapshot = {
+			items: [{ workspaceId: "w1", title: "Proj 1", path: "/tmp/proj1", sessionIds: ["s1"] }],
+			archivedSessionIds: [],
+			phase: "ready",
+		};
+		root.provide("slots", { inject: () => () => {}, register: () => () => {}, entries: () => [{ children: {} }] });
+		root.provide("sessions", {
+			list: { getSnapshot: () => sessionSnapshot, subscribe: () => () => {} },
+			search: async () => ({ ok: true, value: { results: [], hasMore: false } }),
+		});
+		root.provide("workspaces", {
+			create: async () => ({ workspaceId: "w1", path: "/tmp/proj1" }),
+			list: { getSnapshot: () => workspaceSnapshot, subscribe: () => () => {} },
+			archiveSession: async () => {},
+			unarchiveSession: async () => {},
+		});
+		root.provide("locale", { register: () => () => {}, bind: () => (k) => k });
+		root.provide("remote", { $mount: async () => () => {} });
+		root.provide("typert", {});
+		root.provide("uiWorkspace", { clearMain: () => {} });
+		root.provide("contextMenus", { register: (def) => { registeredMenus.push(def); return () => {}; } });
+		root.provide("remote.workspaceRegistry", {
+			favoriteSessions: async () => ({ ok: true, value: { favoriteSessionIds: [] } }),
+			archivedWorkspaces: async () => ({ ok: true, value: { archivedWorkspaces: [] } }),
+			archiveWorkspace: async ({ workspaceId }) => {
+				rpcCalls.push({ method: "archiveWorkspace", workspaceId });
+				return { ok: true, value: { archivedWorkspaces: [{ workspaceId, archivedAt: 1700000000000 }] } };
+			},
+			unarchiveWorkspace: async () => ({ ok: true, value: { archivedWorkspaces: [] } }),
+		});
+		class FakeUiSession extends Service {
+			constructor(ctx) {
+				super(ctx, "uiSession");
+				this.pendingInteractions = { getSnapshot: () => pendingMap, subscribe: () => () => {} };
+			}
+		}
+		class FakeUiSessionStatus extends Service {
+			constructor(ctx) {
+				super(ctx, "uiSession.sessionStatus");
+			}
+			getSnapshot() { return statusMap; }
+		}
+		const uiSessionFork = root.plugin(FakeUiSession);
+		const uiStatusFork = root.plugin(FakeUiSessionStatus);
+		await uiSessionFork.ready;
+		await uiStatusFork.ready;
+		const pluginFork = root.plugin(bundle);
+		await pluginFork.ready;
+		await new Promise((r) => setTimeout(r, 30));
+
+		try {
+			const hideMenu = registeredMenus.find((m) => m.id === "archive-manager.workspace-archive");
+			assert.ok(hideMenu, "真实 Cordis Context 下应挂载 workspace-archive 菜单");
+			const items = hideMenu.resolve({ workspaceId: "w1", path: "/tmp/proj1", displayTitle: "Proj 1" });
+
+			// 1) 未声明 inject uiSession.sessionStatus 时，点击不得因 Cordis proxy 抛 inject 错，且能准确读到 statusMap 中的 running=true
+			await items[0].run();
+			assert.deepEqual(rpcCalls, [], "statusMap 存在 running=true 时必须拦截走确认弹窗");
+
+			// 2) 清空运行状态后应顺利发出 archiveWorkspace RPC
+			statusMap.clear();
+			await items[0].run();
+			assert.deepEqual(rpcCalls, [{ method: "archiveWorkspace", workspaceId: "w1" }]);
+		} finally {
+			await pluginFork.dispose();
+			await uiStatusFork.dispose();
+			await uiSessionFork.dispose();
+		}
+	});
+
 	test("applyWorkspaceHiding: DOM 属性隐藏工作区/溢出/会话行，tree 嵌套仅当子树全归档才隐藏外层 section，卸载清理样式与属性", async () => {
 		const previous = {
 			document: globalThis.document,

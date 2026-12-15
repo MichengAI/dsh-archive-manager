@@ -5015,25 +5015,40 @@ export function startArchiveClient(require: HostRequire) {
 				globalToast = { text, tone, seq: Date.now() };
 				for (const listener of toastListeners) listener();
 			}
+			function safeGetOptionalService<T>(name: string): T | undefined {
+				try {
+					return (ctx as unknown as { get?: (serviceName: string) => unknown }).get?.(name) as T | undefined;
+				} catch {
+					return undefined;
+				}
+			}
+			function safeReadOptionalProp<T>(reader: () => T): T | undefined {
+				try {
+					return reader();
+				} catch {
+					return undefined;
+				}
+			}
 			function collectWorkspaceActiveIds(workspace: { sessionIds: readonly string[] } | undefined): string[] {
 				const sessSnap = ctx.sessions.list?.getSnapshot?.() as {
 					byId?: Record<string, SessionActivityCandidate | undefined>;
 					projectionsBySession?: Record<string, { values?: { subagentCatalog?: readonly { id?: string; mode?: string }[] } } | undefined>;
 				} | undefined;
 				// 可选读取 uiSession 的待交互与统一状态表；绝不写入 inject，以免破坏 0.2.2-rc.1 等未含 ui-session-status 的早期宿主。
-				const uiSession = (() => {
-					try {
-						return (ctx as unknown as { get?: (name: string) => unknown }).get?.("uiSession") as {
-							pendingInteractions?: { getSnapshot?: () => ReadonlyMap<string, unknown> };
-							sessionStatus?: { getSnapshot?: () => ReadonlyMap<string, SessionStatusActivityCandidate> };
-						} | undefined;
-					} catch {
-						return undefined;
-					}
-				})();
+				// Cordis 4.2+ 对 traceable 服务上的 dotted 子服务属性会触发 inject 校验，必须通过 ctx.get("uiSession.sessionStatus") 读取。
+				const uiSession = safeGetOptionalService<{
+					pendingInteractions?: { getSnapshot?: () => ReadonlyMap<string, unknown> };
+					sessionStatus?: { getSnapshot?: () => ReadonlyMap<string, SessionStatusActivityCandidate> };
+				}>("uiSession");
+				const directSessionStatus = safeGetOptionalService<{
+					getSnapshot?: () => ReadonlyMap<string, SessionStatusActivityCandidate>;
+				}>("uiSession.sessionStatus");
+				const directPendingInteractions = safeGetOptionalService<{
+					getSnapshot?: () => ReadonlyMap<string, unknown>;
+				}>("uiSession.pendingInteractions");
 				return collectWorkspaceActiveSessionIds(workspace, sessSnap?.byId ?? {}, {
-					pendingMap: uiSession?.pendingInteractions?.getSnapshot?.(),
-					statusMap: uiSession?.sessionStatus?.getSnapshot?.(),
+					pendingMap: safeReadOptionalProp(() => (directPendingInteractions ?? uiSession?.pendingInteractions)?.getSnapshot?.()),
+					statusMap: safeReadOptionalProp(() => (directSessionStatus ?? uiSession?.sessionStatus)?.getSnapshot?.()),
 					projectionsBySession: sessSnap?.projectionsBySession,
 				});
 			}
