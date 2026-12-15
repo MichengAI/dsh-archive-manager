@@ -329,7 +329,8 @@ test("设置导航图标使用独立 mask 注入，不改写宿主 svg", async (
 		assert.match(text, /::before/, "必须使用 ::before 伪元素渲染图标");
 		assert.match(text, />\s*svg\s*\{[^}]*display:\s*none/, "必须隐藏宿主 svg");
 	}
-	assert.match(source, /width:calc\(\(100% - 4px\)\/2\)!important/, "分段指示器必须与 2px 内边距对齐");
+	assert.match(source, /--segmented-tabs-inset:2px!important/, "分段指示器必须使用 2px 内边距变量以自适应多页签");
+	assert.doesNotMatch(source, /width:calc\(\(100% - 4px\)\/2\)!important/, "3 个页签时不得硬编码 /2 宽度");
 
 	const svg = { tagName: "svg" };
 	const button = {
@@ -1644,11 +1645,12 @@ test("DOM 兜底工作区右键菜单注入：旧宿主保留 [copy, explorer, a
 				if (btn.dataset.dshamCopyWorkspacePath === "true") return "copy";
 				if (btn.dataset.dshamOpenExplorer === "true") return "explorer";
 				if (btn.dataset.dshamArchiveWorkspace === "true") return "archive";
+				if (btn.dataset.dshamHideWorkspace === "true") return "hide";
 				return btn.textContent;
 			});
 
 			for (const cleanup of effectCleanups) cleanup();
-			const remainingInjected = menu.querySelectorAll('[data-dsham-archive-workspace="true"], [data-dsham-copy-workspace-path="true"], [data-dsham-open-explorer="true"]').length;
+			const remainingInjected = menu.querySelectorAll('[data-dsham-archive-workspace="true"], [data-dsham-hide-workspace="true"], [data-dsham-copy-workspace-path="true"], [data-dsham-open-explorer="true"]').length;
 			return { order, remainingInjected, allDisconnected: observers.every((o) => o.disconnected) };
 		} finally {
 			globalThis.document = previous.document;
@@ -1660,12 +1662,12 @@ test("DOM 兜底工作区右键菜单注入：旧宿主保留 [copy, explorer, a
 	};
 
 	const legacy = await runDomFallbackCase({ withNativeArchive: false });
-	assert.deepEqual(legacy.order, ["重命名", "copy", "explorer", "archive", "删除工作区"]);
+	assert.deepEqual(legacy.order, ["重命名", "copy", "explorer", "archive", "hide", "删除工作区"]);
 	assert.equal(legacy.remainingInjected, 0, "卸载后 DOM 注入的工作区菜单项必须全部清理");
 	assert.equal(legacy.allDisconnected, true);
 
 	const native = await runDomFallbackCase({ withNativeArchive: true });
-	assert.deepEqual(native.order, ["重命名", "copy", "explorer", "删除工作区"], "原生存在 archiveAllSessions 时 DOM 兜底路径不得注入 archive-workspace");
+	assert.deepEqual(native.order, ["重命名", "copy", "explorer", "hide", "删除工作区"], "原生存在 archiveAllSessions 时 DOM 兜底路径不得注入 archive-workspace");
 	assert.equal(native.remainingInjected, 0);
 	assert.equal(native.allDisconnected, true);
 });
@@ -2040,3 +2042,189 @@ test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的
 		assert.deepEqual(h.uiCalls, []);
 	}
 });
+
+test("archive-manager.workspace-archive: 归档空闲工作区立即生效并清空当前视图，切换未归档会话时自动恢复", async () => {
+	const registeredMenus = [];
+	const registeredSlots = [];
+	const sessionSubscribers = new Set();
+	const workspaceSubscribers = new Set();
+	const archivedWorkspacesList = [];
+	const rpcCalls = [];
+	const uiCalls = [];
+	let sessionSnapshot = {
+		ids: ["s1", "s2"],
+		byId: {
+			s1: { id: "s1", title: "S1", running: false, retainedBy: { mainView: 1 } },
+			s2: { id: "s2", title: "S2", running: false },
+		},
+		phase: "ready",
+	};
+	let workspaceSnapshot = {
+		items: [
+			{ workspaceId: "w1", title: "Proj 1", path: "/tmp/proj1", sessionIds: ["s1", "s2"] },
+		],
+		archivedSessionIds: ["s2"],
+		phase: "ready",
+	};
+	const fakeRegistry = {
+		archivedWorkspaces: async () => ({ ok: true, value: { archivedWorkspaces: [...archivedWorkspacesList] } }),
+		archiveWorkspace: async ({ workspaceId }) => {
+			rpcCalls.push({ method: "archiveWorkspace", workspaceId });
+			const next = { workspaceId, archivedAt: 1700000000000 };
+			if (!archivedWorkspacesList.some((item) => item.workspaceId === workspaceId)) archivedWorkspacesList.push(next);
+			return { ok: true, value: { archivedWorkspaces: [...archivedWorkspacesList] } };
+		},
+		unarchiveWorkspace: async ({ workspaceId }) => {
+			rpcCalls.push({ method: "unarchiveWorkspace", workspaceId });
+			const idx = archivedWorkspacesList.findIndex((item) => item.workspaceId === workspaceId);
+			if (idx >= 0) archivedWorkspacesList.splice(idx, 1);
+			return { ok: true, value: { archivedWorkspaces: [...archivedWorkspacesList] } };
+		},
+	};
+	const cleanups = [];
+	const fakeContext = {
+		workspaces: {
+			create: async () => ({ ok: true, value: { workspace: { workspaceId: "w1", path: "/tmp/proj1" } } }),
+			list: {
+				getSnapshot: () => workspaceSnapshot,
+				subscribe: (fn) => { workspaceSubscribers.add(fn); return () => workspaceSubscribers.delete(fn); },
+			},
+			archiveSession: async () => {},
+			unarchiveSession: async () => {},
+		},
+		sessions: {
+			list: {
+				getSnapshot: () => sessionSnapshot,
+				subscribe: (fn) => { sessionSubscribers.add(fn); return () => sessionSubscribers.delete(fn); },
+			},
+		},
+		locale: { register: () => () => {}, bind: () => (k) => k },
+		slots: {
+			inject: (_t, eff) => { eff?.(); return () => {}; },
+			register: (spec, comp) => { registeredSlots.push({ spec, comp }); return () => {}; },
+			entries: (name) => name === "contextMenu.content" ? [{ children: {} }] : [],
+		},
+		effect: (fn) => {
+			const d = fn();
+			if (typeof d === "function") cleanups.push(d);
+		},
+		get: (name) => {
+			if (name === "remote.workspaceRegistry") return fakeRegistry;
+			if (name === "uiWorkspace") return { clearMain: () => { uiCalls.push("clearMain"); } };
+			if (name === "contextMenus") return { register: (def) => { registeredMenus.push(def); return () => {}; } };
+			return undefined;
+		},
+	};
+	await bundle.apply(fakeContext);
+	await new Promise((r) => setTimeout(r, 10));
+
+	const hideMenu = registeredMenus.find((m) => m.id === "archive-manager.workspace-archive");
+	assert.ok(hideMenu, "应注册独立归档工作区菜单项");
+	assert.equal(hideMenu.target, "workspace");
+	assert.equal(hideMenu.order, 260);
+	const items = hideMenu.resolve({ workspaceId: "w1", path: "/tmp/proj1", displayTitle: "Proj 1" });
+	assert.equal(items.length, 1);
+	assert.equal(items[0].disabled, false);
+
+	// 1) 无运行中任务时点击直接归档，且当前查看 s1 属于 w1，触发 clearMain
+	await items[0].run();
+	assert.deepEqual(rpcCalls, [{ method: "archiveWorkspace", workspaceId: "w1" }]);
+	assert.deepEqual(uiCalls, ["clearMain"]);
+
+	// 2) 切换到已归档会话 s2 不应自动取消工作区归档
+	sessionSnapshot = {
+		...sessionSnapshot,
+		byId: {
+			s1: { id: "s1", title: "S1", running: false },
+			s2: { id: "s2", title: "S2", running: false, retainedBy: { mainView: 1 } },
+		},
+	};
+	for (const fn of sessionSubscribers) fn();
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(rpcCalls.length, 1);
+
+	// 3) 切换到未归档会话 s1 时自动恢复工作区
+	sessionSnapshot = {
+		...sessionSnapshot,
+		byId: {
+			s1: { id: "s1", title: "S1", running: false, retainedBy: { mainView: 1 } },
+			s2: { id: "s2", title: "S2", running: false },
+		},
+	};
+	for (const fn of sessionSubscribers) fn();
+	await new Promise((r) => setTimeout(r, 10));
+		assert.deepEqual(rpcCalls, [
+			{ method: "archiveWorkspace", workspaceId: "w1" },
+			{ method: "unarchiveWorkspace", workspaceId: "w1" },
+		]);
+
+		// 4) workspaces.create 返回已归档工作区（无论直出或 value.workspace 包装）均自动解除归档，并在卸载后还原 create
+		await items[0].run();
+		assert.equal(rpcCalls.length, 3);
+		const createRes = await fakeContext.workspaces.create({ path: "/tmp/proj1" });
+		assert.equal(createRes.value.workspace.workspaceId, "w1");
+		await new Promise((r) => setTimeout(r, 10));
+		assert.deepEqual(rpcCalls[3], { method: "unarchiveWorkspace", workspaceId: "w1" });
+
+		for (const c of cleanups) c();
+		assert.equal(typeof fakeContext.workspaces.create, "function");
+	});
+
+	test("archive-manager.workspace-archive: 含运行中任务时走确认提示而非直接归档，卸载还原 workspaces.create", async () => {
+		const registeredMenus = [];
+		const rpcCalls = [];
+		const archivedWorkspacesList = [];
+		const sessionSnapshot = {
+			ids: ["s1"],
+			byId: { s1: { id: "s1", title: "S1", running: true, retainedBy: { mainView: 1 } } },
+			phase: "ready",
+		};
+		const workspaceSnapshot = {
+			items: [{ workspaceId: "w1", title: "Proj 1", path: "/tmp/proj1", sessionIds: ["s1"] }],
+			archivedSessionIds: [],
+			phase: "ready",
+		};
+		const origCreate = async () => ({ workspaceId: "w1", path: "/tmp/proj1" });
+		const cleanups = [];
+		const fakeContext = {
+			workspaces: {
+				create: origCreate,
+				list: { getSnapshot: () => workspaceSnapshot, subscribe: () => () => {} },
+				archiveSession: async () => {},
+				unarchiveSession: async () => {},
+			},
+			sessions: { list: { getSnapshot: () => sessionSnapshot, subscribe: () => () => {} } },
+			locale: { register: () => () => {}, bind: () => (k) => k },
+			slots: { inject: (_t, eff) => { eff?.(); return () => {}; }, register: () => () => {}, entries: () => [{ children: {} }] },
+			effect: (fn) => { const d = fn(); if (typeof d === "function") cleanups.push(d); },
+			get: (name) => {
+				if (name === "remote.workspaceRegistry") {
+					return {
+						archivedWorkspaces: async () => ({ ok: true, value: { archivedWorkspaces: [...archivedWorkspacesList] } }),
+						archiveWorkspace: async ({ workspaceId }) => {
+							rpcCalls.push({ method: "archiveWorkspace", workspaceId });
+							return { ok: true, value: { archivedWorkspaces: [{ workspaceId, archivedAt: 1700000000000 }] } };
+						},
+						unarchiveWorkspace: async ({ workspaceId }) => {
+							rpcCalls.push({ method: "unarchiveWorkspace", workspaceId });
+							return { ok: true, value: { archivedWorkspaces: [] } };
+						},
+					};
+				}
+				if (name === "contextMenus") return { register: (def) => { registeredMenus.push(def); return () => {}; } };
+				return undefined;
+			},
+		};
+		await bundle.apply(fakeContext);
+		await new Promise((r) => setTimeout(r, 10));
+		assert.notEqual(fakeContext.workspaces.create, origCreate);
+
+		const hideMenu = registeredMenus.find((m) => m.id === "archive-manager.workspace-archive");
+		const items = hideMenu.resolve({ workspaceId: "w1", path: "/tmp/proj1", displayTitle: "Proj 1" });
+		// 有运行中任务时点击只弹出确认框，不直接发 archiveWorkspace RPC
+		await items[0].run();
+		assert.deepEqual(rpcCalls, []);
+
+		for (const c of cleanups) c();
+		assert.equal(fakeContext.workspaces.create, origCreate, "停用清理必须还原原始 workspaces.create");
+	});

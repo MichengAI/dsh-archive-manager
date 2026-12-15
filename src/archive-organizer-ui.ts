@@ -11,7 +11,7 @@ interface OrganizerPanelProps {
  onRetry(): void; undoCount: number; onUndo(): void; onReload(): void;
  orphanCount?: number; orphanSizeBytes?: number; orphanCleaning?: boolean; onCleanOrphans?(): void;
  deletedWorkspaces?: DeletedWorkspaceDiagnosis | null; deletedWorkspaceCleaning?: boolean;
- onCleanDeletedWorkspace?(item: DeletedWorkspaceResidual): void; onCleanMissingDeletedWorkspaces?(items: DeletedWorkspaceResidual[]): void;
+ onCleanDeletedWorkspace?(item: DeletedWorkspaceResidual): void; onCleanMissingDeletedWorkspaces?(items: DeletedWorkspaceResidual[]): void; onRestoreDeletedWorkspace?(item: DeletedWorkspaceResidual): void;
  cacheCount?: number; cacheRepair?: CacheRepairState; onRebuildCaches?(): void; onRetryCaches?(): void; onReloadCaches?(): void; onDismissCaches?(): void;
 }
 function formatBytes(bytes?: number): string {
@@ -43,7 +43,7 @@ export function createOrganizerPanel(React: typeof import("react"), Button?: imp
     return h(Disclosure, { title, open, onToggle: () => setOpen(value => !value) }, list, copy,
       copyStatus && h("p", { role: copyStatus.failed ? "alert" : "status" }, copyStatus.message));
   }
-  function DeletedWorkspacesCard({ t, busy, deletedWorkspaces, deletedItems, missingDeletedItems, deletedWorkspaceCleaning, onCleanDeletedWorkspace, onCleanMissingDeletedWorkspaces }: {
+  function DeletedWorkspacesCard({ t, busy, deletedWorkspaces, deletedItems, missingDeletedItems, deletedWorkspaceCleaning, onCleanDeletedWorkspace, onCleanMissingDeletedWorkspaces, onRestoreDeletedWorkspace }: {
     t: Translate;
     busy: boolean;
     deletedWorkspaces?: DeletedWorkspaceDiagnosis | null;
@@ -52,6 +52,7 @@ export function createOrganizerPanel(React: typeof import("react"), Button?: imp
     deletedWorkspaceCleaning: boolean;
     onCleanDeletedWorkspace?(item: DeletedWorkspaceResidual): void;
     onCleanMissingDeletedWorkspaces?(items: DeletedWorkspaceResidual[]): void;
+    onRestoreDeletedWorkspace?(item: DeletedWorkspaceResidual): void;
   }) {
     const [deletedWorkspacesOpen, setDeletedWorkspacesOpen] = React.useState(true);
     return h("div", { className: "dsham_organizer", "data-dsham-deleted-workspaces": "true" },
@@ -69,14 +70,19 @@ export function createOrganizerPanel(React: typeof import("react"), Button?: imp
               item.hasActive && h("span", { className: "dsham_deletedWorkspaceBadge is-active" }, t("organizer.deletedWorkspaceActiveBadge"))),
             h("div", { className: "dsham_deletedWorkspacePath" }, item.cwd),
             h("p", null, t("organizer.deletedWorkspaceMeta", { unarchived: item.unarchivedCount, archived: item.archivedCount, hidden: item.hiddenCount, size: formatBytes(item.totalSizeBytes) }))),
-          onCleanDeletedWorkspace && textButton(t(deletedWorkspaceCleaning ? "organizer.cleaning" : "organizer.deletedWorkspaceCleanOne"), {
-            disabled: busy || deletedWorkspaceCleaning || item.hasActive,
-            danger: true,
-            title: item.hasActive ? t("organizer.deletedWorkspaceActiveHint") : undefined,
-            onClick: () => onCleanDeletedWorkspace(item)
-          })))));
+          (onRestoreDeletedWorkspace || onCleanDeletedWorkspace) && h("div", { className: "dsham_deletedWorkspaceActions" },
+            item.directoryExists && (item.unarchivedCount + item.archivedCount > 0) && onRestoreDeletedWorkspace && textButton(t("organizer.deletedWorkspaceRestoreOne"), {
+              disabled: busy || deletedWorkspaceCleaning,
+              onClick: () => onRestoreDeletedWorkspace(item)
+            }),
+            onCleanDeletedWorkspace && textButton(t(deletedWorkspaceCleaning ? "organizer.cleaning" : "organizer.deletedWorkspaceCleanOne"), {
+              disabled: busy || deletedWorkspaceCleaning || item.hasActive,
+              danger: true,
+              title: item.hasActive ? t("organizer.deletedWorkspaceActiveHint") : undefined,
+              onClick: () => onCleanDeletedWorkspace(item)
+            }))))));
   }
-  return function OrganizerPanel({ t, archived, busy, ready, days, onDays, count, onPreview, progress, result, onRetry, undoCount, onUndo, onReload, orphanCount = 0, orphanSizeBytes = 0, orphanCleaning = false, onCleanOrphans, deletedWorkspaces, deletedWorkspaceCleaning = false, onCleanDeletedWorkspace, onCleanMissingDeletedWorkspaces, cacheCount = 0, cacheRepair, onRebuildCaches, onRetryCaches, onReloadCaches, onDismissCaches }: OrganizerPanelProps) {
+  return function OrganizerPanel({ t, archived, busy, ready, days, onDays, count, onPreview, progress, result, onRetry, undoCount, onUndo, onReload, orphanCount = 0, orphanSizeBytes = 0, orphanCleaning = false, onCleanOrphans, deletedWorkspaces, deletedWorkspaceCleaning = false, onCleanDeletedWorkspace, onCleanMissingDeletedWorkspaces, onRestoreDeletedWorkspace, cacheCount = 0, cacheRepair, onRebuildCaches, onRetryCaches, onReloadCaches, onDismissCaches }: OrganizerPanelProps) {
     const deletedItems = deletedWorkspaces?.items ?? [];
     const missingDeletedItems = deletedItems.filter(item => !item.directoryExists && !item.hasActive);
     return h(React.Fragment, null,
@@ -87,7 +93,7 @@ export function createOrganizerPanel(React: typeof import("react"), Button?: imp
           h("label", null, t("organizer.idleDays"), h(NumberField, { min: 1, max: 36500, value: days === "" ? null : Number(days), disabled: busy, "aria-label": t("organizer.idleDays"), onChange: value => onDays(value == null ? "" : String(value)) })),
           textButton(t("organizer.preview", { n: count }), { disabled: busy || !ready || count === 0, onClick: onPreview }))),
       !archived && h("p", null, t("organizer.rules"))),
-      deletedItems.length > 0 && h(DeletedWorkspacesCard, { t, busy, deletedWorkspaces, deletedItems, missingDeletedItems, deletedWorkspaceCleaning, onCleanDeletedWorkspace, onCleanMissingDeletedWorkspaces }),
+      deletedItems.length > 0 && h(DeletedWorkspacesCard, { t, busy, deletedWorkspaces, deletedItems, missingDeletedItems, deletedWorkspaceCleaning, onCleanDeletedWorkspace, onCleanMissingDeletedWorkspaces, onRestoreDeletedWorkspace }),
       orphanCount > 0 && h("div", { className: "dsham_organizer" },
         h("div", { className: "dsham_organizerControls" },
           h("strong", null, t("organizer.orphanTitle", { n: orphanCount })),
@@ -160,6 +166,7 @@ export const organizerZh = {
   "organizer.deletedWorkspaceActiveBadge": "有会话运行中",
   "organizer.deletedWorkspaceMeta": "未归档 {unarchived} · 已归档 {archived} · 隐藏占位/子代理 {hidden} · 约 {size}",
   "organizer.deletedWorkspaceCleanOne": "清理残留",
+  "organizer.deletedWorkspaceRestoreOne": "恢复工作区",
   "organizer.deletedWorkspaceCleanMissing": "清理已失效目录的残留（{n}）",
   "organizer.deletedWorkspaceCollapse": "收起明细",
   "organizer.deletedWorkspaceExpand": "展开明细",
@@ -210,6 +217,7 @@ export const organizerEn = {
   "organizer.deletedWorkspaceActiveBadge": "Active session",
   "organizer.deletedWorkspaceMeta": "Unarchived {unarchived} · Archived {archived} · Hidden/Subagent {hidden} · ~{size}",
   "organizer.deletedWorkspaceCleanOne": "Clean leftovers",
+  "organizer.deletedWorkspaceRestoreOne": "Restore workspace",
   "organizer.deletedWorkspaceCleanMissing": "Clean missing-folder leftovers ({n})",
   "organizer.deletedWorkspaceCollapse": "Collapse",
   "organizer.deletedWorkspaceExpand": "Expand",
@@ -260,6 +268,7 @@ export const organizerRu = {
   "organizer.deletedWorkspaceActiveBadge": "Активная сессия",
   "organizer.deletedWorkspaceMeta": "Не в архиве {unarchived} · В архиве {archived} · Скрытые/подагенты {hidden} · ~{size}",
   "organizer.deletedWorkspaceCleanOne": "Очистить остатки",
+  "organizer.deletedWorkspaceRestoreOne": "Восстановить рабочую область",
   "organizer.deletedWorkspaceCleanMissing": "Очистить отсутствующие папки ({n})",
   "organizer.deletedWorkspaceCollapse": "Свернуть",
   "organizer.deletedWorkspaceExpand": "Развернуть",
@@ -325,6 +334,7 @@ export const organizerJa = {
   "organizer.deletedWorkspaceActiveBadge": "実行中のセッションあり",
   "organizer.deletedWorkspaceMeta": "未アーカイブ {unarchived} · アーカイブ済み {archived} · 非表示/サブエージェント {hidden} · 約 {size}",
   "organizer.deletedWorkspaceCleanOne": "残留をクリーンアップ",
+  "organizer.deletedWorkspaceRestoreOne": "ワークスペースを復元",
   "organizer.deletedWorkspaceCleanMissing": "存在しないフォルダの残留をクリーンアップ（{n}）",
   "organizer.deletedWorkspaceCollapse": "折りたたむ",
   "organizer.deletedWorkspaceExpand": "展開する",
@@ -391,6 +401,7 @@ export const organizerEs = {
   "organizer.deletedWorkspaceActiveBadge": "Sesión activa",
   "organizer.deletedWorkspaceMeta": "Sin archivar {unarchived} · Archivadas {archived} · Ocultas/Subagentes {hidden} · ~{size}",
   "organizer.deletedWorkspaceCleanOne": "Limpiar restos",
+  "organizer.deletedWorkspaceRestoreOne": "Restaurar espacio de trabajo",
   "organizer.deletedWorkspaceCleanMissing": "Limpiar carpetas inexistentes ({n})",
   "organizer.deletedWorkspaceCollapse": "Contraer",
   "organizer.deletedWorkspaceExpand": "Expandir",
@@ -457,6 +468,7 @@ export const organizerFr = {
   "organizer.deletedWorkspaceActiveBadge": "Session active",
   "organizer.deletedWorkspaceMeta": "Non archivées {unarchived} · Archivées {archived} · Masquées/Sous-agents {hidden} · ~{size}",
   "organizer.deletedWorkspaceCleanOne": "Nettoyer les résidus",
+  "organizer.deletedWorkspaceRestoreOne": "Restaurer l'espace de travail",
   "organizer.deletedWorkspaceCleanMissing": "Nettoyer les dossiers absents ({n})",
   "organizer.deletedWorkspaceCollapse": "Réduire",
   "organizer.deletedWorkspaceExpand": "Développer",
@@ -523,6 +535,7 @@ export const organizerDe = {
   "organizer.deletedWorkspaceActiveBadge": "Aktive Sitzung",
   "organizer.deletedWorkspaceMeta": "Nicht archiviert {unarchived} · Archiviert {archived} · Versteckt/Subagenten {hidden} · ca. {size}",
   "organizer.deletedWorkspaceCleanOne": "Reste bereinigen",
+  "organizer.deletedWorkspaceRestoreOne": "Arbeitsbereich wiederherstellen",
   "organizer.deletedWorkspaceCleanMissing": "Fehlende Ordner bereinigen ({n})",
   "organizer.deletedWorkspaceCollapse": "Einklappen",
   "organizer.deletedWorkspaceExpand": "Ausklappen",
@@ -589,6 +602,7 @@ export const organizerPt = {
   "organizer.deletedWorkspaceActiveBadge": "Sessão ativa",
   "organizer.deletedWorkspaceMeta": "Não arquivadas {unarchived} · Arquivadas {archived} · Ocultas/Subagentes {hidden} · ~{size}",
   "organizer.deletedWorkspaceCleanOne": "Limpar resquícios",
+  "organizer.deletedWorkspaceRestoreOne": "Restaurar espaço de trabalho",
   "organizer.deletedWorkspaceCleanMissing": "Limpar pastas ausentes ({n})",
   "organizer.deletedWorkspaceCollapse": "Recolher",
   "organizer.deletedWorkspaceExpand": "Expandir",

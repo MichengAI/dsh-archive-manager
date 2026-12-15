@@ -11,6 +11,10 @@ import { copySessionText, discoveryInvocations, matchesUpdatedRange, validUpdate
 import { cacheRebuildInvocations } from "./cache-rebuild-contract.js";
 import { deletedWorkspaceInvocations } from "./deleted-workspace-contract.js";
 import type { DeletedWorkspaceDiagnosis, DeletedWorkspaceResidual } from "./deleted-workspace-contract.js";
+import { workspaceArchiveInvocations } from "./workspace-archive-contract.js";
+import type { ArchivedWorkspacesState, ReattachableWorkspaceGroup, ReattachableWorkspacesDiagnosis, RestoreWorkspaceHistoryResult } from "./workspace-archive-contract.js";
+import { createArchivedWorkspaceStore, partitionWorkspaceRowVisibility, shouldHideGroupSection, collectWorkspaceActiveSessionIds, visibleWorkspaceSessionCount } from "./workspace-archive-client.js";
+import type { ArchivedWorkspaceStore } from "./workspace-archive-client.js";
 import { createCacheRebuildController } from "./cache-rebuild-client.js";
 import type { CacheRepairState } from "./cache-rebuild-client.js";
 import { allowArchivedNavigation, openArchivedConversation, formatArchiveNavigationError, ArchiveNavigationError, currentSessionId, captureDeleteViewState, clearDeletedSessionView } from "./archive-experience.js";
@@ -240,6 +244,7 @@ export function startArchiveClient(require: HostRequire) {
 				...discoveryInvocations(),
 				...cacheRebuildInvocations(),
 				...deletedWorkspaceInvocations(),
+				...workspaceArchiveInvocations(),
 				{
 					id: "@michengai/dsh-archive-manager#workspaceRegistry/unarchiveSession",
 					service: "workspaceRegistry",
@@ -383,9 +388,9 @@ export function startArchiveClient(require: HostRequire) {
 			document.head.appendChild(tag);
 		}
 		function removePluginStyle(name: string) {
-			if (typeof document === "undefined") return;
+			if (typeof document === "undefined" || typeof document.querySelector !== "function") return;
 			const tag = document.querySelector("style[data-plugin-css=" + JSON.stringify(name) + "]");
-			tag?.remove();
+			tag?.remove?.();
 		}
 		/** 危险操作确认按钮统一红色描边。宿主哈希类名随版本变，不再引用。 */
 		const DANGER_BUTTON_CSS = ".dsham_btnDanger:not(:disabled){color:var(--dsw-alias-state-error-primary,#ef7272);border-color:var(--dsw-alias-state-error-primary,#ef7272)}";
@@ -554,7 +559,7 @@ export function startArchiveClient(require: HostRequire) {
 		 * @param t - 本插件命名空间的文案。
 		 * @returns 开关状态、订阅与销毁句柄。
 		 */
-		function setupWorkspaceFavoritesOnly(ctx: ClientContext, favoriteRow: FavoriteRowStore, translate: () => Translate, getStarMode?: () => FavoriteStarMode | boolean) {
+		function setupWorkspaceFavoritesOnly(ctx: ClientContext, favoriteRow: FavoriteRowStore, translate: () => Translate, getStarMode?: () => FavoriteStarMode | boolean, isArchivedWorkspace?: (workspaceId: string) => boolean) {
 			const noop = {
 				dispose: () => {},
 				setFavoriteStarEnabled: (_: boolean) => {},
@@ -708,7 +713,7 @@ export function startArchiveClient(require: HostRequire) {
 						const key = keys[index];
 						if (!key.startsWith("overflow:") || row.getAttribute("aria-expanded") !== "false") continue;
 						const groupKey = key.slice("overflow:".length);
-						if (stalledGroups.has(groupKey) || !groupHasFavorite(groupKey)) continue;
+						if (stalledGroups.has(groupKey) || isArchivedWorkspace?.(groupKey) || !groupHasFavorite(groupKey)) continue;
 						try {
 							(row as HTMLButtonElement).click();
 							expansionClicks += 1;
@@ -1016,11 +1021,21 @@ export function startArchiveClient(require: HostRequire) {
 		/**
 		* 归档管理设置页：集中处理筛选、多选、恢复、删除和原生会话导航。
 		*/
-		function ArchivedSessionsSection({ archiveSessions, archiveSession, sessionStore, workspaceStore, unarchiveSession, deleteSession, unarchiveSessions, deleteArchivedSessions, archivedSessionMetadata, openConversation, focusSessionWorkspace, viewState, close, t, diagnoseOrphanSubagents, cleanOrphanSubagents, diagnoseDeletedWorkspaces, cleanDeletedWorkspaces, diagnoseSessionCaches, rebuildSessionCaches, refreshCacheLists, searchSessionContent, searchArchivedContent, previewArchivedSession, favoriteSessions, setSessionFavorite, favoriteSync, organizeBatch, useSessionPendingInteraction, useSessionStatus }: ArchiveProps) {
+		function ArchivedSessionsSection({ archiveSessions, archiveSession, sessionStore, workspaceStore, unarchiveSession, deleteSession, unarchiveSessions, deleteArchivedSessions, archivedSessionMetadata, openConversation, focusSessionWorkspace, viewState, close, t, diagnoseOrphanSubagents, cleanOrphanSubagents, diagnoseDeletedWorkspaces, cleanDeletedWorkspaces, diagnoseReattachableWorkspaces, restoreWorkspaceHistory, archivedWorkspaceSync, diagnoseSessionCaches, rebuildSessionCaches, refreshCacheLists, searchSessionContent, searchArchivedContent, previewArchivedSession, favoriteSessions, setSessionFavorite, favoriteSync, organizeBatch, useSessionPendingInteraction, useSessionStatus }: ArchiveProps) {
 			const sessions = (0, react.useSyncExternalStore)(sessionStore.subscribe, sessionStore.getSnapshot);
 			const workspaceState = (0, react.useSyncExternalStore)(workspaceStore.subscribe, workspaceStore.getSnapshot);
+			const archivedWorkspacesFallback = (0, react.useMemo)(() => ({ ready: false, ids: /* @__PURE__ */ new Set<string>(), entries: /* @__PURE__ */ new Map<string, number>(), list: [] as ArchivedWorkspacesState["archivedWorkspaces"] }), []);
+			const subscribeArchivedWorkspace = (0, react.useMemo)(
+				() => (listener: () => void) => archivedWorkspaceSync ? archivedWorkspaceSync.subscribe(listener) : () => {},
+				[archivedWorkspaceSync],
+			);
+			const archivedWorkspaceState = (0, react.useSyncExternalStore)(
+				subscribeArchivedWorkspace,
+				() => archivedWorkspaceSync ? archivedWorkspaceSync.getSnapshot() : archivedWorkspacesFallback,
+			);
 			const [archiveTab, setArchiveTab] = (0, react.useState)("archived");
 			const isArchived = archiveTab === "archived";
+			const isWorkspacesTab = archiveTab === "workspaces";
 			const [archiveTarget, setArchiveTarget] = (0, react.useState)<string[] | null>(null);
 			const [archiveGroup, setArchiveGroup] = (0, react.useState)<ArchivedGroup | null>(null);
 			const [stopArchive, setStopArchive] = (0, react.useState)<{ sessionId: string; title: string; kinds: string } | null>(null);
@@ -1185,9 +1200,11 @@ export function startArchiveClient(require: HostRequire) {
 				}
 			};
 			const [deletedWorkspaces, setDeletedWorkspaces] = (0, react.useState)<DeletedWorkspaceDiagnosis | null>(null);
+			const [reattachableWorkspaces, setReattachableWorkspaces] = (0, react.useState)<ReattachableWorkspacesDiagnosis | null>(null);
 			const [deletedWorkspaceCleaning, setDeletedWorkspaceCleaning] = (0, react.useState)(false);
+			const [workspaceOpBusyId, setWorkspaceOpBusyId] = (0, react.useState)<string | null>(null);
 			const [deletedWorkspaceTarget, setDeletedWorkspaceTarget] = (0, react.useState)<{ kind: "single"; item: DeletedWorkspaceResidual } | { kind: "missing"; items: DeletedWorkspaceResidual[] } | null>(null);
-			const diagnosedDeletedWorkspaceDeps = (0, react.useRef)<{ fn: ArchiveProps["diagnoseDeletedWorkspaces"]; workspaces: readonly ClientWorkspace[]; ids: readonly string[] } | null>(null);
+			const diagnosedDeletedWorkspaceDeps = (0, react.useRef)<{ fn: ArchiveProps["diagnoseDeletedWorkspaces"]; rfn: ArchiveProps["diagnoseReattachableWorkspaces"]; workspaces: readonly ClientWorkspace[]; ids: readonly string[] } | null>(null);
 			const loadDeletedWorkspaces = (isCancelled?: () => boolean, onLoaded?: () => void) => {
 				if (typeof diagnoseDeletedWorkspaces === "function") {
 					diagnoseDeletedWorkspaces().then((info) => {
@@ -1199,17 +1216,63 @@ export function startArchiveClient(require: HostRequire) {
 						if (!isCancelled?.()) console.warn("archive-manager: diagnose deleted workspaces failed", err);
 					});
 				}
+				if (typeof diagnoseReattachableWorkspaces === "function") {
+					diagnoseReattachableWorkspaces().then((info) => {
+						if (!isCancelled?.() && navigationActive.current) {
+							onLoaded?.();
+							setReattachableWorkspaces(info);
+						}
+					}).catch((err) => {
+						if (!isCancelled?.()) console.warn("archive-manager: diagnose reattachable workspaces failed", err);
+					});
+				}
 			};
 			(0, react.useEffect)(() => {
-				if (busy || typeof diagnoseDeletedWorkspaces !== "function") return;
+				if (busy || (typeof diagnoseDeletedWorkspaces !== "function" && typeof diagnoseReattachableWorkspaces !== "function")) return;
 				const prev = diagnosedDeletedWorkspaceDeps.current;
-				if (prev && prev.fn === diagnoseDeletedWorkspaces && prev.workspaces === workspaceState.items && prev.ids === workspaceState.archivedSessionIds) return;
+				if (prev && prev.fn === diagnoseDeletedWorkspaces && prev.rfn === diagnoseReattachableWorkspaces && prev.workspaces === workspaceState.items && prev.ids === workspaceState.archivedSessionIds) return;
 				let cancelled = false;
 				loadDeletedWorkspaces(() => cancelled, () => {
-					diagnosedDeletedWorkspaceDeps.current = { fn: diagnoseDeletedWorkspaces, workspaces: workspaceState.items, ids: workspaceState.archivedSessionIds };
+					diagnosedDeletedWorkspaceDeps.current = { fn: diagnoseDeletedWorkspaces, rfn: diagnoseReattachableWorkspaces, workspaces: workspaceState.items, ids: workspaceState.archivedSessionIds };
 				});
 				return () => { cancelled = true; };
-			}, [diagnoseDeletedWorkspaces, workspaceState.items, workspaceState.archivedSessionIds, busy]);
+			}, [diagnoseDeletedWorkspaces, diagnoseReattachableWorkspaces, workspaceState.items, workspaceState.archivedSessionIds, busy]);
+			const restoreArchivedWorkspaceOne = async (workspaceId: string, title: string) => {
+				if (busy || workspaceOpBusyId !== null || !archivedWorkspaceSync) return;
+				setWorkspaceOpBusyId(`unarchive:${workspaceId}`);
+				setError(null);
+				setNotice(null);
+				try {
+					await archivedWorkspaceSync.unarchive(workspaceId);
+					if (navigationActive.current) {
+						setNotice(t("archives.workspacesRestoreSuccess", { name: title }));
+					}
+				} catch (reason) {
+					if (navigationActive.current) setError(errorMessage(reason));
+				} finally {
+					if (navigationActive.current) setWorkspaceOpBusyId(null);
+				}
+			};
+			const restoreHistoryDir = async (cwd: string, mode: "reattach" | "restore", title: string) => {
+				if (busy || workspaceOpBusyId !== null || typeof restoreWorkspaceHistory !== "function") return;
+				setWorkspaceOpBusyId(`${mode}:${cwd}`);
+				setError(null);
+				setNotice(null);
+				try {
+					const res = await restoreWorkspaceHistory({ cwd });
+					if (!navigationActive.current) return;
+					loadDeletedWorkspaces();
+					if (mode === "reattach") {
+						setNotice(t("archives.workspacesReattachSuccess", { name: title, n: res.restoredSessionIds.length }));
+					} else {
+						setNotice(t("archives.workspacesRestoreHistorySuccess", { name: title, n: res.restoredSessionIds.length }));
+					}
+				} catch (reason) {
+					if (navigationActive.current) setError(errorMessage(reason));
+				} finally {
+					if (navigationActive.current) setWorkspaceOpBusyId(null);
+				}
+			};
 			const closeDeletedWorkspaceModal = () => {
 				if (!busy && !deletedWorkspaceCleaning) setDeletedWorkspaceTarget(null);
 			};
@@ -1294,6 +1357,10 @@ export function startArchiveClient(require: HostRequire) {
 						restore: async (id) => {
 							await unarchiveSession(id);
 							restored = true;
+							const ownerWs = workspaceState.items.find((w) => w.sessionIds.includes(id));
+							if (ownerWs !== undefined && archivedWorkspaceState.ids.has(ownerWs.workspaceId) && archivedWorkspaceSync) {
+								await archivedWorkspaceSync.unarchive(ownerWs.workspaceId).catch(() => {});
+							}
 						},
 						open: async (id) => {
 							await openConversation(id);
@@ -1391,7 +1458,7 @@ export function startArchiveClient(require: HostRequire) {
 			}, [groups, project]);
 			const invalidDate = !validUpdatedRange(dateFrom, dateTo);
             const candidateGroups = sortedGroups.filter(group => project === "all" || project === group.key).map(group => ({ ...group, sessions: group.sessions.filter(session => (!favoritesOnly || favoriteSet.has(session.id)) && matchesUpdatedRange(session.updatedAt, dateFrom, dateTo)) })).filter(group => group.sessions.length);
-            const contentEnabled = searchScope === "content" && !invalidDate;
+            const contentEnabled = !isWorkspacesTab && searchScope === "content" && !invalidDate;
             const contentSearch = useArchiveSearch(candidateGroups.flatMap(group => group.sessions.map(session => session.id)), query, contentEnabled, searchSessionContent ?? searchArchivedContent);
             const contentMatches = new Map(contentSearch.items.map(item => [item.sessionId, item]));
             const preview = useArchivePreview(previewArchivedSession, isArchived ? workspaceState.archivedSessionIds : []);
@@ -1545,6 +1612,54 @@ export function startArchiveClient(require: HostRequire) {
 			const deleteDialogTitle = batchScope === "ungrouped" ? t("archives.deleteUngroupedTitle") : batchScope === "workspace" ? t("archives.deleteProjectTitle", { name: deleteTarget?.kind === "batch" ? deleteTarget.title : "" }) : batchScope === "sessions" ? t("archives.deleteSelectedTitle") : t("deleteSession.title");
 			const deleteDialogDescription = deleteTarget === null ? void 0 : batchScope === "ungrouped" ? t("archives.deleteUngroupedDesc", { n: deleteTarget.kind === "batch" ? deleteTarget.count : 0 }) : batchScope === "workspace" ? t("archives.deleteProjectDesc", { name: deleteTarget?.kind === "batch" ? deleteTarget.title : "", n: deleteTarget.kind === "batch" ? deleteTarget.count : 0 }) : batchScope === "sessions" ? t("archives.deleteSelectedDesc", { n: deleteTarget.kind === "batch" ? deleteTarget.count : 0 }) : t("deleteSession.desc", { name: displayTitle(deleteTarget.kind === "session" ? deleteTarget.session : {}, t) });
 			const deleteConfirmLabel = batchScope === "ungrouped" ? t("archives.deleteUngroupedConfirm") : batchScope === "workspace" ? t("archives.deleteProjectConfirm") : batchScope === "sessions" ? t("archives.deleteSelectedConfirm") : t("deleteSession.title");
+			const archivedWsCards = (0, react.useMemo)(() => {
+				const byWorkspaceId = new Map(workspaceState.items.map((item) => [item.workspaceId, item]));
+				const archivedSet = new Set(workspaceState.archivedSessionIds);
+				return archivedWorkspaceState.list
+					.map((entry) => {
+						const ws = byWorkspaceId.get(entry.workspaceId);
+						if (ws === undefined) return null;
+						const title = ws.title || ws.path || ws.workspaceId;
+						const path = ws.path || ws.cwd || "";
+						return {
+							workspaceId: ws.workspaceId,
+							title,
+							path,
+							archivedAt: entry.archivedAt,
+							sessionCount: visibleWorkspaceSessionCount(ws, sessions.byId, archivedSet),
+						};
+					})
+					.filter((item): item is NonNullable<typeof item> => item !== null)
+					.sort((a, b) => b.archivedAt - a.archivedAt);
+			}, [archivedWorkspaceState.list, workspaceState.items, workspaceState.archivedSessionIds, sessions.byId]);
+			const normalizedWsFilter = query.trim().toLowerCase();
+			const filteredArchivedWsCards = (0, react.useMemo)(() => !normalizedWsFilter
+				? archivedWsCards
+				: archivedWsCards.filter((item) => item.title.toLowerCase().includes(normalizedWsFilter) || item.path.toLowerCase().includes(normalizedWsFilter)),
+			[archivedWsCards, normalizedWsFilter]);
+			const filteredReattachableItems = (0, react.useMemo)(() => {
+				const list = reattachableWorkspaces?.items ?? [];
+				return !normalizedWsFilter ? list : list.filter((item) => item.title.toLowerCase().includes(normalizedWsFilter) || item.cwd.toLowerCase().includes(normalizedWsFilter));
+			}, [reattachableWorkspaces, normalizedWsFilter]);
+			const filteredDeletedItems = (0, react.useMemo)(() => {
+				const list = deletedWorkspaces?.items ?? [];
+				return !normalizedWsFilter ? list : list.filter((item) => item.title.toLowerCase().includes(normalizedWsFilter) || item.cwd.toLowerCase().includes(normalizedWsFilter));
+			}, [deletedWorkspaces, normalizedWsFilter]);
+			const missingFilteredDeletedItems = (0, react.useMemo)(() => filteredDeletedItems.filter((item) => !item.directoryExists && !item.hasActive), [filteredDeletedItems]);
+			const formatWorkspaceArchivedTime = (ms: number) => {
+				if (!Number.isFinite(ms) || ms <= 0) return "";
+				const date = new Date(ms);
+				const datePart = t("date.ymd", { y: date.getFullYear(), m: date.getMonth() + 1, d: date.getDate() });
+				const timePart = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+				return t("archives.workspacesArchivedTime", { time: `${datePart} ${timePart}` });
+			};
+			const formatWsBytes = (bytes?: number) => {
+				if (!bytes || bytes <= 0) return "0 B";
+				if (bytes < 1024) return `${bytes} B`;
+				if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+				return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+			};
+
 			return (0, react_jsx_runtime.jsxs)("section", {
 				className: "dsham_settings",
 				"aria-label": t("archives.title"),
@@ -1555,7 +1670,7 @@ export function startArchiveClient(require: HostRequire) {
 					className: "dsham_settingsHeaderCard",
 					children: [(0, react_jsx_runtime.jsxs)("div", { className: "dsham_settingsTitleRow", children: [(0, react_jsx_runtime.jsx)("h2", { children: t("archives.title") }), (0, react_jsx_runtime.jsxs)("div", { className: "dsham_settingsLinks", children: [(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, { variant: "outline", size: "sm", "aria-label": t("archives.viewProject"), icon: (0, react_jsx_runtime.jsx)(GithubMark16, {}), onClick: () => window.open("https://github.com/MichengAI/dsh-archive-manager", "_blank", "noreferrer"), children: t("archives.viewProject") }), (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, { variant: "outline", size: "sm", "aria-label": t("archives.feedback"), icon: (0, react_jsx_runtime.jsx)(FeedbackIcon, {}), onClick: () => window.open("https://github.com/MichengAI/dsh-archive-manager/issues", "_blank", "noreferrer"), children: t("archives.feedback") })] })] }), (0, react_jsx_runtime.jsx)("p", { className: "dsham_settingsIntro", children: t("archives.description") })]
 					}), react.createElement("div", tabsShell(busy || unarchivingSessionIds.size > 0, (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.SegmentedTabs, {
-						className: "dsham_archiveTabs", label: t("archives.title"), value: archiveTab === "unarchived" ? "unarchived" : "archived", onChange: (value: string) => switchTab(value === "unarchived" ? "unarchived" : "archived"),
+						className: "dsham_archiveTabs", label: t("archives.title"), value: isWorkspacesTab ? "workspaces" : isArchived ? "archived" : "unarchived", onChange: (value: string) => switchTab(value === "workspaces" ? "workspaces" : value === "unarchived" ? "unarchived" : "archived"),
 					items: [
 						{
 							value: "archived",
@@ -1580,15 +1695,27 @@ export function startArchiveClient(require: HostRequire) {
 							}),
 							id: "dsham-tab-unarchived",
 							panelId: "dsham-archive-panel"
+						},
+						{
+							value: "workspaces",
+							label: (0, react_jsx_runtime.jsxs)("span", {
+								className: "dsham_tabLabel",
+								children: [
+									(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconFolderOpenOutlineMedium, { size: 14 }),
+									(0, react_jsx_runtime.jsx)("span", { children: t("archives.tab.workspaces") })
+								]
+							}),
+							id: "dsham-tab-workspaces",
+							panelId: "dsham-archive-panel"
 						}
 					]
 					})))]
-				}), (0, react_jsx_runtime.jsxs)("div", { id: "dsham-archive-panel", role: "region", "aria-label": t(archiveTab === "unarchived" ? "archives.tab.unarchived" : "archives.tab.archived"), children: [(0, react_jsx_runtime.jsx)("div", {
+				}), (0, react_jsx_runtime.jsxs)("div", { id: "dsham-archive-panel", role: "region", "aria-label": t(isWorkspacesTab ? "archives.tab.workspaces" : isArchived ? "archives.tab.archived" : "archives.tab.unarchived"), children: [(0, react_jsx_runtime.jsx)("div", {
 					className: "dsham_settingsToolbar",
 					children: (0, react_jsx_runtime.jsxs)("div", {
 						className: "dsham_settingsSearch",
 						children: [
-							(0, react_jsx_runtime.jsx)(ArchiveProjectSelect, {
+							!isWorkspacesTab && (0, react_jsx_runtime.jsx)(ArchiveProjectSelect, {
 								id: "dsham-favorite-filter",
 								className: "dsham_srOnly",
 								tabIndex: -1,
@@ -1598,7 +1725,7 @@ export function startArchiveClient(require: HostRequire) {
 								onChange: (value) => typeof setFavoritesOnly === "function" && setFavoritesOnly(value === "favorites"),
 								"aria-label": t("organizer.favoriteFilter")
 							}),
-							(0, react_jsx_runtime.jsx)(ArchiveProjectSelect, {
+							!isWorkspacesTab && (0, react_jsx_runtime.jsx)(ArchiveProjectSelect, {
 								id: "dsham-search-scope",
 								className: "dsham_srOnly",
 								tabIndex: -1,
@@ -1618,10 +1745,10 @@ export function startArchiveClient(require: HostRequire) {
 								maxLength: 200,
 								value: query,
 								onChange: (event: { target: { value: string } }) => setQuery(event.target.value),
-								placeholder: t(contentEnabled ? "discovery.searchPlaceholder" : isArchived ? "archives.searchPlaceholder" : "archives.searchUnarchived"),
-								"aria-label": t(contentEnabled ? "discovery.searchPlaceholder" : isArchived ? "archives.searchPlaceholder" : "archives.searchUnarchived")
+								placeholder: t(contentEnabled ? "discovery.searchPlaceholder" : isWorkspacesTab ? "archives.searchWorkspaces" : isArchived ? "archives.searchPlaceholder" : "archives.searchUnarchived"),
+								"aria-label": t(contentEnabled ? "discovery.searchPlaceholder" : isWorkspacesTab ? "archives.searchWorkspaces" : isArchived ? "archives.searchPlaceholder" : "archives.searchUnarchived")
 							}),
-							(0, react_jsx_runtime.jsx)(ArchiveViewSortMenu, {
+							!isWorkspacesTab && (0, react_jsx_runtime.jsx)(ArchiveViewSortMenu, {
 								id: "dsham-sort-filter",
 								t,
 								disabled: busy,
@@ -1632,7 +1759,7 @@ export function startArchiveClient(require: HostRequire) {
 								setSortBy,
 								options: [...(isArchived ? [{ value: "archived", label: t("archives.sortArchived") }] : []), { value: "updated", label: t("archives.sortUpdated") }, { value: "created", label: t("archives.sortCreated") }, { value: "alphabetical", label: t("archives.sortAlphabetical") }]
 							}),
-							(0, react_jsx_runtime.jsx)(ArchiveProjectSelect, {
+							!isWorkspacesTab && (0, react_jsx_runtime.jsx)(ArchiveProjectSelect, {
 								id: "dsham-project-filter",
 								className: "dsham_projectFilter",
 								value: project,
@@ -1641,7 +1768,7 @@ export function startArchiveClient(require: HostRequire) {
 								onChange: setProject,
 								"aria-label": t("archives.projectFilter")
 							}),
-							react.createElement(DiscoveryFilters, {
+							!isWorkspacesTab && react.createElement(DiscoveryFilters, {
 								t,
 								from: dateFrom,
 								to: dateTo,
@@ -1652,7 +1779,7 @@ export function startArchiveClient(require: HostRequire) {
 							})
 						]
 					})
-				}), react.createElement("style", null, discoveryCss), react.createElement(SearchStatus, { state: contentSearch, t }), organizeBatch && (0, react_jsx_runtime.jsx)(OrganizerPanel, {
+				}), !isWorkspacesTab && react.createElement("style", null, discoveryCss), !isWorkspacesTab && react.createElement(SearchStatus, { state: contentSearch, t }), !isWorkspacesTab && organizeBatch && (0, react_jsx_runtime.jsx)(OrganizerPanel, {
 					t, archived: isArchived, busy: busy || favoriteBusy || unarchivingSessionIds.size > 0, ready: favoritesReady,
 					days: idleDays, onDays: setIdleDays, count: idleCandidates.length,
 					onPreview: () => { requestArchive(idleCandidates); setIdleRequest(true); },
@@ -1677,8 +1804,176 @@ export function startArchiveClient(require: HostRequire) {
 					deletedWorkspaces,
 					deletedWorkspaceCleaning,
 					onCleanDeletedWorkspace: (item: DeletedWorkspaceResidual) => requestCleanDeletedWorkspace({ kind: "single", item }),
-					onCleanMissingDeletedWorkspaces: (items: DeletedWorkspaceResidual[]) => requestCleanDeletedWorkspace({ kind: "missing", items })
-				}), groups.length > 0 && (0, react_jsx_runtime.jsx)(ArchiveSelectionToolbar, {
+					onCleanMissingDeletedWorkspaces: (items: DeletedWorkspaceResidual[]) => requestCleanDeletedWorkspace({ kind: "missing", items }),
+					onRestoreDeletedWorkspace: typeof restoreWorkspaceHistory === "function" ? (item: DeletedWorkspaceResidual) => { void restoreHistoryDir(item.cwd, "restore", item.title); } : undefined
+				}), isWorkspacesTab ? (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, {
+					children: [
+						(0, react_jsx_runtime.jsxs)("section", {
+							className: "dsham_settingsGroup",
+							children: [
+								(0, react_jsx_runtime.jsxs)("div", {
+									className: "dsham_settingsGroupHeading",
+									children: [
+										(0, react_jsx_runtime.jsxs)("h3", {
+											className: "dsham_settingsGroupTitle",
+											children: [
+												(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconArchiveOutlineMedium, { size: 15 }),
+												(0, react_jsx_runtime.jsx)("span", { children: t("archives.workspacesArchivedTitle", { n: filteredArchivedWsCards.length }) })
+											]
+										})
+									]
+								}),
+								filteredArchivedWsCards.length === 0
+									? (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsEmpty", children: t("archives.workspacesArchivedEmpty") })
+									: (0, react_jsx_runtime.jsx)("div", {
+										className: "dsham_settingsList",
+										children: filteredArchivedWsCards.map((item) => (0, react_jsx_runtime.jsxs)("div", {
+											className: "dsham_settingsRow",
+											children: [
+												(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconFolderCloseMedium, { size: 16 }),
+												(0, react_jsx_runtime.jsxs)("div", {
+													className: "dsham_settingsContent",
+													children: [
+														(0, react_jsx_runtime.jsx)("div", { style: { fontSize: 13, fontWeight: 600 }, children: item.title }),
+														item.path && (0, react_jsx_runtime.jsx)("div", { className: "dsham_wsPath", children: item.path }),
+														(0, react_jsx_runtime.jsx)("div", {
+															className: "dsham_settingsMeta",
+															children: [
+																t("archives.workspacesSessionsMeta", { n: item.sessionCount }),
+																item.archivedAt > 0 ? " · " + formatWorkspaceArchivedTime(item.archivedAt) : ""
+															].join("")
+														})
+													]
+												}),
+												(0, react_jsx_runtime.jsx)("div", {
+													className: "dsham_settingsActions",
+													children: archivedWorkspaceSync && (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, Object.assign({
+														variant: "outline" as const,
+														size: "sm" as const,
+														disabled: busy || workspaceOpBusyId !== null,
+														onClick: () => restoreArchivedWorkspaceOne(item.workspaceId, item.title),
+														children: workspaceOpBusyId === `unarchive:${item.workspaceId}` ? t("archives.workspacesRestoring") : t("archives.workspacesRestore")
+													}, { "data-dsham-unarchive-workspace": item.workspaceId }))
+												})
+											]
+										}, item.workspaceId))
+									})
+							]
+						}),
+						(0, react_jsx_runtime.jsxs)("section", {
+							className: "dsham_settingsGroup",
+							children: [
+								(0, react_jsx_runtime.jsxs)("div", {
+									className: "dsham_settingsGroupHeading",
+									children: [
+										(0, react_jsx_runtime.jsxs)("h3", {
+											className: "dsham_settingsGroupTitle",
+											children: [
+												(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconFolderOpenOutlineMedium, { size: 15 }),
+												(0, react_jsx_runtime.jsx)("span", { children: t("archives.workspacesHistoryTitle", { n: filteredReattachableItems.length + filteredDeletedItems.length }) })
+											]
+										}),
+										missingFilteredDeletedItems.length > 0 && typeof cleanDeletedWorkspaces === "function" && (0, react_jsx_runtime.jsx)("div", {
+											className: "dsham_settingsGroupMeta",
+											children: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, {
+												variant: "outline",
+												size: "sm",
+												className: "dsham_btnDanger",
+												disabled: busy || deletedWorkspaceCleaning || workspaceOpBusyId !== null,
+												onClick: () => requestCleanDeletedWorkspace({ kind: "missing", items: missingFilteredDeletedItems }),
+												children: t(deletedWorkspaceCleaning ? "organizer.cleaning" : "organizer.deletedWorkspaceCleanMissing", { n: missingFilteredDeletedItems.length })
+											})
+										})
+									]
+								}),
+								(0, react_jsx_runtime.jsx)("div", {
+									style: { padding: "0 10px" },
+									children: (0, react_jsx_runtime.jsx)("p", { className: "dsham_wsSectionSub", style: { margin: "8px 0" }, children: t("archives.workspacesHistoryDesc") })
+								}),
+								filteredReattachableItems.length === 0 && filteredDeletedItems.length === 0
+									? (0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsEmpty", children: t("archives.workspacesHistoryEmpty") })
+									: (0, react_jsx_runtime.jsxs)("div", {
+										className: "dsham_settingsList",
+										children: [
+											filteredReattachableItems.map((item) => (0, react_jsx_runtime.jsxs)("div", {
+												className: "dsham_settingsRow",
+												children: [
+													(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconFolderOpenOutlineMedium, { size: 16 }),
+													(0, react_jsx_runtime.jsxs)("div", {
+														className: "dsham_settingsContent",
+														children: [
+															(0, react_jsx_runtime.jsxs)("div", {
+																className: "dsham_deletedWorkspaceHead",
+																children: [
+																	(0, react_jsx_runtime.jsx)("strong", { style: { fontSize: 13 }, children: item.title }),
+																	(0, react_jsx_runtime.jsx)("span", { className: "dsham_deletedWorkspaceBadge", children: t("archives.workspacesReattachBadge", { n: item.unarchivedCount + item.archivedCount }) })
+																]
+															}),
+															(0, react_jsx_runtime.jsx)("div", { className: "dsham_wsPath", children: item.cwd }),
+															(0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsMeta", children: t("organizer.deletedWorkspaceMeta", { unarchived: item.unarchivedCount, archived: item.archivedCount, hidden: item.hiddenCount, size: formatWsBytes(item.totalSizeBytes) }) })
+														]
+													}),
+													(0, react_jsx_runtime.jsx)("div", {
+														className: "dsham_settingsActions",
+														children: typeof restoreWorkspaceHistory === "function" && (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, Object.assign({
+															variant: "outline" as const,
+															size: "sm" as const,
+															disabled: busy || workspaceOpBusyId !== null,
+															onClick: () => restoreHistoryDir(item.cwd, "reattach", item.title),
+															children: workspaceOpBusyId === `reattach:${item.cwd}` ? t("archives.workspacesRestoring") : t("archives.workspacesReattach")
+														}, { "data-dsham-reattach-workspace": item.workspaceId }))
+													})
+												]
+											}, `reattach:${item.workspaceId}`)),
+											filteredDeletedItems.map((item) => (0, react_jsx_runtime.jsxs)("div", {
+												className: "dsham_settingsRow",
+												children: [
+													(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconFolderCloseMedium, { size: 16 }),
+													(0, react_jsx_runtime.jsxs)("div", {
+														className: "dsham_settingsContent",
+														children: [
+															(0, react_jsx_runtime.jsxs)("div", {
+																className: "dsham_deletedWorkspaceHead",
+																children: [
+																	(0, react_jsx_runtime.jsx)("strong", { style: { fontSize: 13 }, children: item.title }),
+																	(0, react_jsx_runtime.jsx)("span", { className: "dsham_deletedWorkspaceBadge" + (item.directoryExists ? "" : " is-missing"), children: t(item.directoryExists ? "organizer.deletedWorkspacePresentBadge" : "organizer.deletedWorkspaceMissingBadge") }),
+																	item.hasActive && (0, react_jsx_runtime.jsx)("span", { className: "dsham_deletedWorkspaceBadge is-active", children: t("organizer.deletedWorkspaceActiveBadge") })
+																]
+															}),
+															(0, react_jsx_runtime.jsx)("div", { className: "dsham_wsPath", children: item.cwd }),
+															(0, react_jsx_runtime.jsx)("div", { className: "dsham_settingsMeta", children: t("organizer.deletedWorkspaceMeta", { unarchived: item.unarchivedCount, archived: item.archivedCount, hidden: item.hiddenCount, size: formatWsBytes(item.totalSizeBytes) }) })
+														]
+													}),
+													(0, react_jsx_runtime.jsxs)("div", {
+														className: "dsham_deletedWorkspaceActions",
+														children: [
+															item.directoryExists && (item.unarchivedCount + item.archivedCount > 0) && typeof restoreWorkspaceHistory === "function" && (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, Object.assign({
+																variant: "outline" as const,
+																size: "sm" as const,
+																disabled: busy || deletedWorkspaceCleaning || workspaceOpBusyId !== null,
+																onClick: () => restoreHistoryDir(item.cwd, "restore", item.title),
+																children: workspaceOpBusyId === `restore:${item.cwd}` ? t("archives.workspacesRestoring") : t("archives.workspacesRestore")
+															}, { "data-dsham-restore-history-cwd": item.cwd })),
+															typeof cleanDeletedWorkspaces === "function" && (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Button, {
+																variant: "outline",
+																size: "sm",
+																className: "dsham_btnDanger",
+																disabled: busy || deletedWorkspaceCleaning || item.hasActive || workspaceOpBusyId !== null,
+																title: item.hasActive ? t("organizer.deletedWorkspaceActiveHint") : undefined,
+																onClick: () => requestCleanDeletedWorkspace({ kind: "single", item }),
+																children: t(deletedWorkspaceCleaning ? "organizer.cleaning" : "organizer.deletedWorkspaceCleanOne")
+															})
+														]
+													})
+												]
+											}, `deleted:${item.cwd}`))
+										]
+									})
+							]
+						})
+					]
+				}) : (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, {
+					children: [groups.length > 0 && (0, react_jsx_runtime.jsx)(ArchiveSelectionToolbar, {
 					selectedCount: selectedSessionIds.length,
 					hiddenCount: selectedSessionIds.length - selectedVisibleCount,
 					allVisibleSelected, selectedVisibleCount, visibleCount: visibleSessionIds.length, busy, t,
@@ -1720,7 +2015,7 @@ export function startArchiveClient(require: HostRequire) {
                 }, session.id))
 						})]
 					}, group.key);
-				}), react.createElement(SettingsModal, {
+				})] }), react.createElement(SettingsModal, {
                     width: 900,
                     className: "dsham_modalWide",
                     portalToBody: true,
@@ -2069,8 +2364,8 @@ export function startArchiveClient(require: HostRequire) {
 		//#region dsh-archive-manager: settings section
 		const ARCHIVE_TABS_CSS = [
 			".dsham_archiveTabsLocked{opacity:.5}",
-			".dsham_archiveTabs{display:grid!important;box-sizing:border-box!important;height:32px!important;min-height:32px!important;max-height:32px!important;padding:2px!important;border:0!important;border-radius:var(--dsw-radius-sm,8px)!important;box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-l2)!important;background:var(--dsw-alias-bg-layer-1)!important}",
-			".dsham_archiveTabs>span[aria-hidden=\"true\"],.dsham_archiveTabs>[class*=\"indicator\"]{inset:2px auto 2px 2px!important;width:calc((100% - 4px)/2)!important;border-radius:6px!important;border:0.5px solid var(--dsw-alias-border-l3,rgba(255,255,255,.12))!important;background:var(--dsw-alias-bg-layer-3,rgba(255,255,255,.08))!important;box-shadow:none!important}",
+			".dsham_archiveTabs{display:grid!important;box-sizing:border-box!important;height:32px!important;min-height:32px!important;max-height:32px!important;padding:2px!important;--segmented-tabs-inset:2px!important;border:0!important;border-radius:var(--dsw-radius-sm,8px)!important;box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-l2)!important;background:var(--dsw-alias-bg-layer-1)!important}",
+			".dsham_archiveTabs>span[aria-hidden=\"true\"],.dsham_archiveTabs>[class*=\"indicator\"]{inset:2px auto 2px 2px!important;border-radius:6px!important;border:0.5px solid var(--dsw-alias-border-l3,rgba(255,255,255,.12))!important;background:var(--dsw-alias-bg-layer-3,rgba(255,255,255,.08))!important;box-shadow:none!important}",
 			".dsham_archiveTabs [role=tab]{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:6px!important;height:28px!important;padding:0 12px!important;border-radius:6px!important;font-size:13px!important;line-height:20px!important;color:var(--dsw-alias-label-secondary)!important;text-align:center!important;box-sizing:border-box!important;transition:color 150ms ease!important}",
 			".dsham_archiveTabs [role=tab]:hover{color:var(--dsw-alias-label-primary)!important}",
 			".dsham_archiveTabs [role=tab][aria-selected=\"true\"]{color:var(--dsw-alias-label-primary)!important;font-weight:600!important}",
@@ -2215,7 +2510,7 @@ export function startArchiveClient(require: HostRequire) {
 					disposed = true;
 					observer.disconnect();
 					for (const row of document.querySelectorAll<HTMLElement>(`[${SETTINGS_NAV_ICON_MARKER}]`)) restoreSettingsNavIcon(row);
-					style?.remove();
+					style?.remove?.();
 				};
 			}, "archive-manager: settings nav icon");
 		}
@@ -2257,6 +2552,9 @@ export function startArchiveClient(require: HostRequire) {
 			".dsham_settingsActions{display:flex;align-items:center;gap:4px;flex:none}",
 			".dsham_settingsEmpty{padding:28px 8px;color:var(--dsw-alias-label-secondary);text-align:center}",
 			".dsham_settingsError{margin-top:10px;color:var(--dsw-alias-state-error-primary);font-size:12px;white-space:pre-line}",
+			".dsham_wsSectionSub{margin:-4px 0 12px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}",
+			".dsham_wsPath{margin-top:2px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:14px;overflow-wrap:anywhere}",
+			".dsham_deletedWorkspaceActions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:none}",
 			"@container(max-width:520px){.dsham_settingsHeader{margin-bottom:16px}.dsham_settingsGroup{margin-bottom:10px}.dsham_settingsRow{padding:4px 8px}.dsham_settingsActions{gap:2px}}"
 		].join("");
 		const ARCHIVE_SETTINGS_BATCH_CSS = ".dsham_settingsTitleLink{display:block;max-width:100%;padding:0;border:0;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;font-weight:600;line-height:16px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}.dsham_settingsTitleLink:hover:not(:disabled){text-decoration:underline;text-underline-offset:3px}.dsham_settingsTitleLink:disabled{cursor:default;opacity:.6}.dsham_groupToggle{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;padding:4px 0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}.dsham_groupToggle span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dsham_settingsRow:hover{background:var(--dsw-alias-interactive-bg-hover)}.dsham_settingsRow[data-selected=true]{background:var(--dsw-alias-interactive-bg-hover)}.dsham_settingsTitleLink:focus-visible,.dsham_groupToggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#3b82f6);outline-offset:2px}@container(max-width:400px){.dsham_settingsRow{gap:6px;padding:4px 6px}.dsham_settingsActions{gap:0}.dsham_settingsMeta{font-size:10px}}.dsham_settingsGroupMeta{display:flex;align-items:center;gap:8px;flex:none;flex-wrap:wrap}.dsham_settingsStatus{margin-top:10px;color:var(--dsw-alias-label-secondary);font-size:12px}.dsham_checkbox{flex:none;box-sizing:border-box;width:16px;height:16px;margin:0;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}.dsham_checkbox:focus-visible{outline:var(--dsw-focus-ring-width,1px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}.dsham_checkbox:disabled{opacity:.5;cursor:default}button.dsham_favoriteOn{color:#e8b931}button.dsham_favoriteOn:not(:disabled):hover{color:#e8b931!important;border-color:#e8b931!important}";
@@ -2830,6 +3128,28 @@ export function startArchiveClient(require: HostRequire) {
 			"archiveWorkspace.desc": "这会将“{name}”中的会话归档。之后可以在“设置 → 归档会话”中找到它们。",
 			"archiveWorkspace.confirm": "全部归档",
 			"archiveWorkspace.pending": "正在归档会话…",
+			"menu.archiveWorkspaceSessions": "归档所有会话",
+			"hideWorkspace.title": "归档工作区？",
+			"hideWorkspace.desc": "“{name}”中仍有 {n} 个正在运行的任务。归档后任务将继续在后台执行，你可以在“设置 → 归档会话 → 工作区”中查看和恢复该工作区。",
+			"hideWorkspace.confirm": "继续归档",
+			"hideWorkspace.pending": "正在归档工作区…",
+			"hideWorkspace.success": "已归档工作区“{name}”",
+			"archives.tab.workspaces": "工作区",
+			"archives.searchWorkspaces": "搜索工作区名称或路径…",
+			"archives.workspacesArchivedTitle": "已归档工作区（{n}）",
+			"archives.workspacesArchivedEmpty": "暂无已归档的工作区。",
+			"archives.workspacesArchivedTime": "归档于 {time}",
+			"archives.workspacesSessionsMeta": "{n} 个会话",
+			"archives.workspacesRestore": "恢复工作区",
+			"archives.workspacesRestoring": "恢复中…",
+			"archives.workspacesRestoreSuccess": "已恢复工作区“{name}”",
+			"archives.workspacesHistoryTitle": "未关联工作区的历史记录（{n}）",
+			"archives.workspacesHistoryDesc": "这些会话当前未归属到侧栏中的工作区，但日志仍完整保留；可重新关联到对应工作区或重新创建工作区并恢复历史。",
+			"archives.workspacesHistoryEmpty": "暂无未关联工作区的历史记录。",
+			"archives.workspacesReattach": "重新关联会话",
+			"archives.workspacesReattachBadge": "已有工作区（{n} 条未关联）",
+			"archives.workspacesReattachSuccess": "已为“{name}”重新关联 {n} 条历史会话。",
+			"archives.workspacesRestoreHistorySuccess": "已恢复工作区“{name}”并找回 {n} 条历史会话。",
 			"date.ymd": "{y}年{m}月{d}日",
 		};
 		/** English dictionary, checked complete against the zh key set. */
@@ -2949,6 +3269,28 @@ export function startArchiveClient(require: HostRequire) {
 			"archiveWorkspace.desc": "This archives all conversations in “{name}”. You can find them later in Archived sessions.",
 			"archiveWorkspace.confirm": "Archive all",
 			"archiveWorkspace.pending": "Archiving conversations…",
+			"menu.archiveWorkspaceSessions": "Archive all conversations",
+			"hideWorkspace.title": "Archive workspace?",
+			"hideWorkspace.desc": "“{name}” still has {n} running task(s). Tasks will keep running in the background, and you can view and restore this workspace in Settings → Archived sessions → Workspaces.",
+			"hideWorkspace.confirm": "Archive anyway",
+			"hideWorkspace.pending": "Archiving workspace…",
+			"hideWorkspace.success": "Archived workspace “{name}”",
+			"archives.tab.workspaces": "Workspaces",
+			"archives.searchWorkspaces": "Search workspace name or path…",
+			"archives.workspacesArchivedTitle": "Archived workspaces ({n})",
+			"archives.workspacesArchivedEmpty": "No archived workspaces yet.",
+			"archives.workspacesArchivedTime": "Archived {time}",
+			"archives.workspacesSessionsMeta": "{n} session(s)",
+			"archives.workspacesRestore": "Restore workspace",
+			"archives.workspacesRestoring": "Restoring…",
+			"archives.workspacesRestoreSuccess": "Restored workspace “{name}”",
+			"archives.workspacesHistoryTitle": "Unlinked workspace history ({n})",
+			"archives.workspacesHistoryDesc": "These session logs are still on disk but currently unlinked from any sidebar workspace. You can reattach them or recreate the workspace to restore history.",
+			"archives.workspacesHistoryEmpty": "No unlinked workspace history found.",
+			"archives.workspacesReattach": "Reattach sessions",
+			"archives.workspacesReattachBadge": "Workspace present ({n} unlinked)",
+			"archives.workspacesReattachSuccess": "Reattached {n} historical session(s) to “{name}”.",
+			"archives.workspacesRestoreHistorySuccess": "Restored workspace “{name}” with {n} historical session(s).",
 			"date.ymd": "{y}-{m}-{d}",
 		};
 		const ru = {
@@ -3067,6 +3409,28 @@ export function startArchiveClient(require: HostRequire) {
 			"archiveWorkspace.desc": "Это заархивирует сессии в «{name}». Их можно найти позже в разделе «Архив».",
 			"archiveWorkspace.confirm": "Архивировать все",
 			"archiveWorkspace.pending": "Архивация сессий…",
+			"menu.archiveWorkspaceSessions": "Архивировать все сессии",
+			"hideWorkspace.title": "Архивировать рабочую область?",
+			"hideWorkspace.desc": "В «{name}» ещё выполняется задач: {n}. Они продолжат работу в фоне, а восстановить рабочую область можно в разделе «Настройки → Архив → Рабочие области».",
+			"hideWorkspace.confirm": "Продолжить архивацию",
+			"hideWorkspace.pending": "Архивация рабочей области…",
+			"hideWorkspace.success": "Рабочая область «{name}» архивирована",
+			"archives.tab.workspaces": "Рабочие области",
+			"archives.searchWorkspaces": "Поиск по названию или пути…",
+			"archives.workspacesArchivedTitle": "Архивированные рабочие области ({n})",
+			"archives.workspacesArchivedEmpty": "Нет архивированных рабочих областей.",
+			"archives.workspacesArchivedTime": "Архивировано: {time}",
+			"archives.workspacesSessionsMeta": "Сессий: {n}",
+			"archives.workspacesRestore": "Восстановить область",
+			"archives.workspacesRestoring": "Восстановление…",
+			"archives.workspacesRestoreSuccess": "Рабочая область «{name}» восстановлена",
+			"archives.workspacesHistoryTitle": "Несвязанная история рабочих областей ({n})",
+			"archives.workspacesHistoryDesc": "Эти журналы сохранены на диске, но не привязаны к рабочей области в боковой панели. Вы можете привязать их снова или восстановить рабочую область.",
+			"archives.workspacesHistoryEmpty": "Нет несвязанной истории рабочих областей.",
+			"archives.workspacesReattach": "Привязать сессии",
+			"archives.workspacesReattachBadge": "Область есть (несвязанных: {n})",
+			"archives.workspacesReattachSuccess": "К «{name}» привязано исторических сессий: {n}.",
+			"archives.workspacesRestoreHistorySuccess": "Рабочая область «{name}» восстановлена ({n} сессий).",
 			"date.ymd": "{y}-{m}-{d}",
 		};
 		const ja = {
@@ -3183,6 +3547,28 @@ export function startArchiveClient(require: HostRequire) {
 			"archiveWorkspace.desc": "「{name}」内のすべてのセッションをアーカイブします。後から「アーカイブセッション」で確認できます。",
 			"archiveWorkspace.confirm": "すべてアーカイブ",
 			"archiveWorkspace.pending": "セッションをアーカイブ中…",
+			"menu.archiveWorkspaceSessions": "すべてのセッションをアーカイブ",
+			"hideWorkspace.title": "ワークスペースをアーカイブしますか？",
+			"hideWorkspace.desc": "「{name}」ではまだ {n} 件のタスクが実行中です。アーカイブ後もタスクはバックグラウンドで継続され、「設定 → アーカイブ済み → ワークスペース」からいつでも確認・復元できます。",
+			"hideWorkspace.confirm": "アーカイブを続行",
+			"hideWorkspace.pending": "ワークスペースをアーカイブ中…",
+			"hideWorkspace.success": "ワークスペース「{name}」をアーカイブしました",
+			"archives.tab.workspaces": "ワークスペース",
+			"archives.searchWorkspaces": "ワークスペース名またはパスを検索…",
+			"archives.workspacesArchivedTitle": "アーカイブ済みワークスペース（{n}）",
+			"archives.workspacesArchivedEmpty": "アーカイブ済みのワークスペースはありません。",
+			"archives.workspacesArchivedTime": "アーカイブ日時: {time}",
+			"archives.workspacesSessionsMeta": "{n} 件のセッション",
+			"archives.workspacesRestore": "ワークスペースを復元",
+			"archives.workspacesRestoring": "復元中…",
+			"archives.workspacesRestoreSuccess": "ワークスペース「{name}」を復元しました",
+			"archives.workspacesHistoryTitle": "未関連付けのワークスペース履歴（{n}）",
+			"archives.workspacesHistoryDesc": "サイドバーのワークスペースに紐付いていない履歴ログです。元のワークスペースへ再関連付けするか、ワークスペースを再作成して履歴を復元できます。",
+			"archives.workspacesHistoryEmpty": "未関連付けのワークスペース履歴はありません。",
+			"archives.workspacesReattach": "セッションを再関連付け",
+			"archives.workspacesReattachBadge": "既存ワークスペース（未関連付け {n} 件）",
+			"archives.workspacesReattachSuccess": "「{name}」に {n} 件の履歴セッションを再関連付けしました。",
+			"archives.workspacesRestoreHistorySuccess": "ワークスペース「{name}」と {n} 件の履歴セッションを復元しました。",
 			"date.ymd": "{y}年{m}月{d}日",
 		};
 
@@ -3300,6 +3686,28 @@ export function startArchiveClient(require: HostRequire) {
 			"archiveWorkspace.desc": "Esto archivará todas las conversaciones en “{name}”. Puede encontrarlas más tarde en Sesiones archivadas.",
 			"archiveWorkspace.confirm": "Archivar todo",
 			"archiveWorkspace.pending": "Archivando conversaciones…",
+			"menu.archiveWorkspaceSessions": "Archivar todas las conversaciones",
+			"hideWorkspace.title": "¿Archivar espacio de trabajo?",
+			"hideWorkspace.desc": "“{name}” aún tiene {n} tarea(s) en ejecución. Las tareas seguirán ejecutándose en segundo plano y podrá ver y restaurar este espacio de trabajo en Configuración → Sesiones archivadas → Espacios de trabajo.",
+			"hideWorkspace.confirm": "Archivar de todos modos",
+			"hideWorkspace.pending": "Archivando espacio de trabajo…",
+			"hideWorkspace.success": "Espacio de trabajo “{name}” archivado",
+			"archives.tab.workspaces": "Espacios de trabajo",
+			"archives.searchWorkspaces": "Buscar nombre o ruta del espacio de trabajo…",
+			"archives.workspacesArchivedTitle": "Espacios de trabajo archivados ({n})",
+			"archives.workspacesArchivedEmpty": "No hay espacios de trabajo archivados.",
+			"archives.workspacesArchivedTime": "Archivado {time}",
+			"archives.workspacesSessionsMeta": "{n} sesión(es)",
+			"archives.workspacesRestore": "Restaurar espacio de trabajo",
+			"archives.workspacesRestoring": "Restaurando…",
+			"archives.workspacesRestoreSuccess": "Espacio de trabajo “{name}” restaurado",
+			"archives.workspacesHistoryTitle": "Historial sin vincular ({n})",
+			"archives.workspacesHistoryDesc": "Estos registros siguen en disco pero no están vinculados a ningún espacio de trabajo de la barra lateral. Puede volver a vincularlos o recrear el espacio de trabajo para restaurar el historial.",
+			"archives.workspacesHistoryEmpty": "No se encontró historial sin vincular.",
+			"archives.workspacesReattach": "Volver a vincular sesiones",
+			"archives.workspacesReattachBadge": "Espacio existente ({n} sin vincular)",
+			"archives.workspacesReattachSuccess": "Se volvieron a vincular {n} sesión(es) histórica(s) a “{name}”.",
+			"archives.workspacesRestoreHistorySuccess": "Se restauró el espacio de trabajo “{name}” con {n} sesión(es) histórica(s).",
 			"date.ymd": "{d}/{m}/{y}",
 		};
 
@@ -3417,6 +3825,28 @@ export function startArchiveClient(require: HostRequire) {
 			"archiveWorkspace.desc": "Cette action archivera toutes les conversations dans « {name} ». Vous pourrez les retrouver plus tard dans Sessions archivées.",
 			"archiveWorkspace.confirm": "Tout archiver",
 			"archiveWorkspace.pending": "Archivage des conversations…",
+			"menu.archiveWorkspaceSessions": "Archiver toutes les discussions",
+			"hideWorkspace.title": "Archiver l'espace de travail ?",
+			"hideWorkspace.desc": "« {name} » contient encore {n} tâche(s) en cours. Elles continueront en arrière-plan et vous pourrez restaurer cet espace depuis Paramètres → Sessions archivées → Espaces de travail.",
+			"hideWorkspace.confirm": "Archiver quand même",
+			"hideWorkspace.pending": "Archivage de l'espace de travail…",
+			"hideWorkspace.success": "Espace de travail « {name} » archivé",
+			"archives.tab.workspaces": "Espaces de travail",
+			"archives.searchWorkspaces": "Rechercher un nom ou un chemin d'espace de travail…",
+			"archives.workspacesArchivedTitle": "Espaces de travail archivés ({n})",
+			"archives.workspacesArchivedEmpty": "Aucun espace de travail archivé pour le moment.",
+			"archives.workspacesArchivedTime": "Archivé {time}",
+			"archives.workspacesSessionsMeta": "{n} session(s)",
+			"archives.workspacesRestore": "Restaurer l'espace de travail",
+			"archives.workspacesRestoring": "Restauration…",
+			"archives.workspacesRestoreSuccess": "Espace de travail « {name} » restauré",
+			"archives.workspacesHistoryTitle": "Historique non associé ({n})",
+			"archives.workspacesHistoryDesc": "Ces journaux sont toujours sur le disque mais ne sont associés à aucun espace de travail de la barre latérale. Vous pouvez les réassocier ou recréer l'espace pour restaurer l'historique.",
+			"archives.workspacesHistoryEmpty": "Aucun historique non associé trouvé.",
+			"archives.workspacesReattach": "Réassocier les sessions",
+			"archives.workspacesReattachBadge": "Espace présent ({n} non associées)",
+			"archives.workspacesReattachSuccess": "{n} session(s) historique(s) réassociée(s) à « {name} ».",
+			"archives.workspacesRestoreHistorySuccess": "Espace de travail « {name} » restauré avec {n} session(s) historique(s).",
 			"date.ymd": "{d}/{m}/{y}",
 		};
 
@@ -3534,6 +3964,28 @@ export function startArchiveClient(require: HostRequire) {
 			"archiveWorkspace.desc": "Dadurch werden alle Unterhaltungen in „{name}“ archiviert. Sie finden sie später unter Archivierte Sitzungen wieder.",
 			"archiveWorkspace.confirm": "Alle archivieren",
 			"archiveWorkspace.pending": "Unterhaltungen werden archiviert…",
+			"menu.archiveWorkspaceSessions": "Alle Konversationen archivieren",
+			"hideWorkspace.title": "Arbeitsbereich archivieren?",
+			"hideWorkspace.desc": "„{name}“ hat noch {n} laufende Aufgabe(n). Diese laufen im Hintergrund weiter; Sie können den Arbeitsbereich jederzeit unter Einstellungen → Archivierte Sitzungen → Arbeitsbereiche wiederherstellen.",
+			"hideWorkspace.confirm": "Trotzdem archivieren",
+			"hideWorkspace.pending": "Arbeitsbereich wird archiviert…",
+			"hideWorkspace.success": "Arbeitsbereich „{name}“ archiviert",
+			"archives.tab.workspaces": "Arbeitsbereiche",
+			"archives.searchWorkspaces": "Arbeitsbereichsname oder Pfad suchen…",
+			"archives.workspacesArchivedTitle": "Archivierte Arbeitsbereiche ({n})",
+			"archives.workspacesArchivedEmpty": "Noch keine archivierten Arbeitsbereiche.",
+			"archives.workspacesArchivedTime": "Archiviert {time}",
+			"archives.workspacesSessionsMeta": "{n} Sitzung(en)",
+			"archives.workspacesRestore": "Arbeitsbereich wiederherstellen",
+			"archives.workspacesRestoring": "Wird wiederhergestellt…",
+			"archives.workspacesRestoreSuccess": "Arbeitsbereich „{name}“ wiederhergestellt",
+			"archives.workspacesHistoryTitle": "Nicht verknüpfter Verlauf ({n})",
+			"archives.workspacesHistoryDesc": "Diese Protokolle sind noch auf dem Datenträger vorhanden, aber keinem Arbeitsbereich in der Seitenleiste zugeordnet. Sie können sie erneut verknüpfen oder den Arbeitsbereich wiederherstellen.",
+			"archives.workspacesHistoryEmpty": "Kein nicht verknüpfter Arbeitsbereichsverlauf gefunden.",
+			"archives.workspacesReattach": "Sitzungen verknüpfen",
+			"archives.workspacesReattachBadge": "Arbeitsbereich vorhanden ({n} unverknüpft)",
+			"archives.workspacesReattachSuccess": "{n} historische Sitzung(en) wieder mit „{name}“ verknüpft.",
+			"archives.workspacesRestoreHistorySuccess": "Arbeitsbereich „{name}“ mit {n} historischen Sitzung(en) wiederhergestellt.",
 			"date.ymd": "{d}.{m}.{y}",
 		};
 
@@ -3651,6 +4103,28 @@ export function startArchiveClient(require: HostRequire) {
 			"archiveWorkspace.desc": "Isso arquivará todas as conversas em “{name}”. Você poderá encontrá-las mais tarde em Sessões arquivadas.",
 			"archiveWorkspace.confirm": "Arquivar tudo",
 			"archiveWorkspace.pending": "Arquivando conversas…",
+			"menu.archiveWorkspaceSessions": "Arquivar todas as conversas",
+			"hideWorkspace.title": "Arquivar espaço de trabalho?",
+			"hideWorkspace.desc": "“{name}” ainda tem {n} tarefa(s) em execução. Elas continuarão em segundo plano e você poderá restaurar este espaço em Configurações → Sessões arquivadas → Espaços de trabalho.",
+			"hideWorkspace.confirm": "Arquivar mesmo assim",
+			"hideWorkspace.pending": "Arquivando espaço de trabalho…",
+			"hideWorkspace.success": "Espaço de trabalho “{name}” arquivado",
+			"archives.tab.workspaces": "Espaços de trabalho",
+			"archives.searchWorkspaces": "Pesquisar nome ou caminho do espaço…",
+			"archives.workspacesArchivedTitle": "Espaços de trabalho arquivados ({n})",
+			"archives.workspacesArchivedEmpty": "Nenhum espaço de trabalho arquivado.",
+			"archives.workspacesArchivedTime": "Arquivado {time}",
+			"archives.workspacesSessionsMeta": "{n} sessão(ões)",
+			"archives.workspacesRestore": "Restaurar espaço de trabalho",
+			"archives.workspacesRestoring": "Restaurando…",
+			"archives.workspacesRestoreSuccess": "Espaço de trabalho “{name}” restaurado",
+			"archives.workspacesHistoryTitle": "Histórico não vinculado ({n})",
+			"archives.workspacesHistoryDesc": "Estes registros continuam no disco, mas não estão vinculados a nenhum espaço de trabalho da barra lateral. Você pode revinculá-los ou recriar o espaço para restaurar o histórico.",
+			"archives.workspacesHistoryEmpty": "Nenhum histórico não vinculado encontrado.",
+			"archives.workspacesReattach": "Revincular sessões",
+			"archives.workspacesReattachBadge": "Espaço presente ({n} não vinculadas)",
+			"archives.workspacesReattachSuccess": "{n} sessão(ões) histórica(s) revinculada(s) a “{name}”.",
+			"archives.workspacesRestoreHistorySuccess": "Espaço de trabalho “{name}” restaurado com {n} sessão(ões) histórica(s).",
 			"date.ymd": "{d}/{m}/{y}",
 		};
 		//#endregion
@@ -4176,6 +4650,21 @@ export function startArchiveClient(require: HostRequire) {
                 if (res.cleanedSessionIds.length > 0) void refreshSessionList();
                 return res;
             };
+            const diagnoseReattachableWorkspaces: RegistryCalls["diagnoseReattachableWorkspaces"] = () => registryCall("diagnoseReattachableWorkspaces");
+            const archivedWorkspaceStore: ArchivedWorkspaceStore = createArchivedWorkspaceStore({
+                archivedWorkspaces: () => registryCall("archivedWorkspaces"),
+                archiveWorkspace: (input) => registryCall("archiveWorkspace", input),
+                unarchiveWorkspace: (input) => registryCall("unarchiveWorkspace", input),
+            });
+            const restoreWorkspaceHistory: RegistryCalls["restoreWorkspaceHistory"] = async (input) => {
+                const res = await registryCall("restoreWorkspaceHistory", input);
+                if (res.unarchivedWorkspace || archivedWorkspaceStore.isArchived(res.workspaceId)) {
+                    const remaining = archivedWorkspaceStore.getSnapshot().list.filter((entry) => entry.workspaceId !== res.workspaceId);
+                    archivedWorkspaceStore.adopt(remaining);
+                }
+                if (res.restoredSessionIds.length > 0) void refreshSessionList();
+                return res;
+            };
             const searchArchivedContent: RegistryCalls["searchArchivedContent"] = input => registryCall("searchArchivedContent", input);
             const searchSessionContent: RegistryCalls["searchSessionContent"] = input => registryCall("searchSessionContent", input);
             const previewArchivedSession: RegistryCalls["previewArchivedSession"] = input => registryCall("previewArchivedSession", input);
@@ -4186,8 +4675,154 @@ export function startArchiveClient(require: HostRequire) {
             favoriteRowStore.bind({ favoriteSessions, setSessionFavorite });
             let sidebarController: ReturnType<typeof setupSidebarEntry> | undefined;
             /** 视图选项里的「只看收藏」开关：状态存本地，可见性每次重算。 */
-            const favoritesOnly = setupWorkspaceFavoritesOnly(ctx, favoriteRowStore, () => ctx.locale.bind(NS), () => sidebarController?.getSidebarFavoriteStarMode?.() ?? (sidebarController?.isSidebarFavoriteStarEnabled() ?? true));
+            const favoritesOnly = setupWorkspaceFavoritesOnly(ctx, favoriteRowStore, () => ctx.locale.bind(NS), () => sidebarController?.getSidebarFavoriteStarMode?.() ?? (sidebarController?.isSidebarFavoriteStarEnabled() ?? true), (workspaceId) => archivedWorkspaceStore.isArchived(workspaceId));
             ctx.effect(() => () => favoritesOnly.dispose(), "archive-manager: favorites only filter");
+            ctx.effect(() => {
+                let disposed = false;
+                const refreshArchivedWorkspaces = () => {
+                    const reg = ctx.get("remote.workspaceRegistry");
+                    if (!reg || typeof reg.archivedWorkspaces !== "function") return;
+                    void archivedWorkspaceStore.refresh().catch(() => {});
+                };
+                refreshArchivedWorkspaces();
+
+                // 跟踪当前活动会话切换与工作区重新添加：仅在用户显式打开“未归档”会话或重新添加目录时自动解除归档，后台定时任务不会触发。
+                let lastCurrentSession = currentSessionId(ctx.sessions.list?.getSnapshot?.());
+                const unsubSessions = typeof ctx.sessions.list?.subscribe === "function" ? ctx.sessions.list.subscribe(() => {
+                    if (disposed) return;
+                    if (!archivedWorkspaceStore.getSnapshot().ready) refreshArchivedWorkspaces();
+                    const sessSnap = ctx.sessions.list?.getSnapshot?.();
+                    const wsSnap = ctx.workspaces.list?.getSnapshot?.();
+                    const nextCurrent = currentSessionId(sessSnap);
+                    if (nextCurrent !== undefined && nextCurrent !== lastCurrentSession) {
+                        lastCurrentSession = nextCurrent;
+                        const archivedSet = new Set(wsSnap?.archivedSessionIds ?? []);
+                        if (!archivedSet.has(nextCurrent)) {
+                            const owner = (wsSnap?.items ?? []).find((item) => item.sessionIds.includes(nextCurrent));
+                            if (owner && archivedWorkspaceStore.isArchived(owner.workspaceId)) {
+                                void archivedWorkspaceStore.unarchive(owner.workspaceId).catch(() => {});
+                            }
+                        }
+                    }
+                }) : undefined;
+
+                let prevWsIds = new Set((ctx.workspaces.list?.getSnapshot?.()?.items ?? []).map((item) => item.workspaceId));
+                const unsubWorkspaces = typeof ctx.workspaces.list?.subscribe === "function" ? ctx.workspaces.list.subscribe(() => {
+                    if (disposed) return;
+                    if (!archivedWorkspaceStore.getSnapshot().ready) refreshArchivedWorkspaces();
+                    const nextItems = ctx.workspaces.list?.getSnapshot?.()?.items ?? [];
+                    const hasAddedArchived = nextItems.some((item) => !prevWsIds.has(item.workspaceId) && archivedWorkspaceStore.isArchived(item.workspaceId));
+                    prevWsIds = new Set(nextItems.map((item) => item.workspaceId));
+                    if (hasAddedArchived) refreshArchivedWorkspaces();
+                }) : undefined;
+
+                // 包装客户端 workspaces.create（若存在）以便用户重新添加同目录时立即刷新归档工作区状态
+                const workspacesAny = ctx.workspaces as unknown as { create?: (...args: unknown[]) => unknown };
+                const originalWsCreate = workspacesAny?.create;
+                const hadOwnWsCreate = workspacesAny ? Object.prototype.hasOwnProperty.call(workspacesAny, "create") : false;
+                if (typeof originalWsCreate === "function") {
+                    workspacesAny.create = async (...args: unknown[]) => {
+                        const created = await (originalWsCreate as (...a: unknown[]) => Promise<unknown>).apply(workspacesAny, args);
+                        if (!disposed && archivedWorkspaceStore.getSnapshot().ids.size > 0) {
+                            const createdObj = created && typeof created === "object" ? created as Record<string, unknown> : undefined;
+                            const nestedWs = createdObj?.value && typeof createdObj.value === "object" && "workspace" in createdObj.value
+                                ? (createdObj.value as { workspace?: { workspaceId?: unknown } }).workspace
+                                : undefined;
+                            const createdId = typeof createdObj?.workspaceId === "string"
+                                ? createdObj.workspaceId
+                                : typeof nestedWs?.workspaceId === "string"
+                                    ? nestedWs.workspaceId
+                                    : "";
+                            if (createdId && archivedWorkspaceStore.isArchived(createdId)) {
+                                void archivedWorkspaceStore.unarchive(createdId).catch(() => {});
+                            } else {
+                                refreshArchivedWorkspaces();
+                            }
+                        }
+                        return created;
+                    };
+                }
+
+                // 侧栏纯属性隐藏控制器（不插拔 React 节点，防止 removeChild 冲突；保留 workspace-tree 未归档子节点可见性）
+                let domObserver: MutationObserver | null = null;
+                let unsubArchiveStore: (() => void) | undefined;
+                let unsubDomSessions: (() => void) | undefined;
+                let unsubDomWorkspaces: (() => void) | undefined;
+                let hideQueued = false;
+                let hideRaf: number | null = null;
+                let hideTimer: ReturnType<typeof setTimeout> | null = null;
+                if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+                    ensurePluginStyle("dsh-archive-manager/WorkspaceHidden.css", "[data-dsham-workspace-hidden='true']{display:none!important}");
+                    const applyWorkspaceHiding = () => {
+                        hideQueued = false;
+                        hideRaf = null;
+                        hideTimer = null;
+                        if (disposed || typeof document === "undefined") return;
+                        const wsItems = ctx.workspaces.list?.getSnapshot?.()?.items ?? [];
+                        const archivedIds = archivedWorkspaceStore.getSnapshot().ids;
+                        const { hiddenWorkspaceIds, hiddenSessionIds } = partitionWorkspaceRowVisibility(wsItems, archivedIds);
+                        for (const row of Array.from(document.querySelectorAll<HTMLElement>("[data-row-key]"))) {
+                            const key = row.getAttribute("data-row-key") ?? "";
+                            let hidden = false;
+                            if (key.startsWith("workspace:")) hidden = hiddenWorkspaceIds.has(key.slice("workspace:".length));
+                            else if (key.startsWith("overflow:")) hidden = hiddenWorkspaceIds.has(key.slice("overflow:".length));
+                            else if (key.startsWith("session:")) hidden = hiddenSessionIds.has(key.slice("session:".length));
+                            if (hidden) row.setAttribute("data-dsham-workspace-hidden", "true");
+                            else if (row.hasAttribute("data-dsham-workspace-hidden")) row.removeAttribute("data-dsham-workspace-hidden");
+                        }
+                        const visitedSections = new Set<HTMLElement>();
+                        for (const wsRow of Array.from(document.querySelectorAll<HTMLElement>('[data-row-key^="workspace:"]'))) {
+                            const section = wsRow.closest<HTMLElement>('[class*="groupSection"]');
+                            if (!section || visitedSections.has(section)) continue;
+                            visitedSections.add(section);
+                            const childWsRows = Array.from(section.querySelectorAll<HTMLElement>('[data-row-key^="workspace:"]'));
+                            const ownId = (childWsRows[0]?.getAttribute("data-row-key") ?? "").slice("workspace:".length);
+                            const subtreeIds = childWsRows.map((el) => (el.getAttribute("data-row-key") ?? "").slice("workspace:".length));
+                            const hideSection = ownId.length > 0 && shouldHideGroupSection(ownId, subtreeIds, hiddenWorkspaceIds);
+                            if (hideSection) section.setAttribute("data-dsham-workspace-hidden", "true");
+                            else if (section.hasAttribute("data-dsham-workspace-hidden")) section.removeAttribute("data-dsham-workspace-hidden");
+                        }
+                    };
+                    const scheduleHidePass = () => {
+                        if (hideQueued || disposed) return;
+                        hideQueued = true;
+                        if (typeof requestAnimationFrame === "function") hideRaf = requestAnimationFrame(applyWorkspaceHiding);
+                        else hideTimer = setTimeout(applyWorkspaceHiding, 16);
+                    };
+                    unsubArchiveStore = archivedWorkspaceStore.subscribe(scheduleHidePass);
+                    unsubDomSessions = typeof ctx.sessions.list?.subscribe === "function" ? ctx.sessions.list.subscribe(scheduleHidePass) : undefined;
+                    unsubDomWorkspaces = typeof ctx.workspaces.list?.subscribe === "function" ? ctx.workspaces.list.subscribe(scheduleHidePass) : undefined;
+                    if (typeof MutationObserver !== "undefined" && document.body) {
+                        domObserver = new MutationObserver((records) => {
+                            if (mutationTouches(records, "[data-row-key]")) scheduleHidePass();
+                        });
+                        domObserver.observe(document.body, { childList: true, subtree: true });
+                    }
+                    scheduleHidePass();
+                }
+
+                return () => {
+                    disposed = true;
+                    if (hideRaf !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(hideRaf);
+                    if (hideTimer !== null) clearTimeout(hideTimer);
+                    unsubSessions?.();
+                    unsubWorkspaces?.();
+                    unsubArchiveStore?.();
+                    unsubDomSessions?.();
+                    unsubDomWorkspaces?.();
+                    domObserver?.disconnect();
+                    if (typeof originalWsCreate === "function") {
+                        if (hadOwnWsCreate) workspacesAny.create = originalWsCreate;
+                        else delete workspacesAny.create;
+                    }
+                    if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+                        for (const el of Array.from(document.querySelectorAll<HTMLElement>("[data-dsham-workspace-hidden]"))) {
+                            el.removeAttribute("data-dsham-workspace-hidden");
+                        }
+                        document.querySelector('style[data-plugin-css="dsh-archive-manager/WorkspaceHidden.css"]')?.remove();
+                    }
+                };
+            }, "archive-manager: archived workspaces controller");
             const archivedSessionIdsAt = () => ctx.workspaces?.list?.getSnapshot?.()?.archivedSessionIds ?? [];
             const organizeBatch = createSessionOrganizer({
 				workspaces: ctx.workspaces.list, sessions: ctx.sessions.list,
@@ -4329,6 +4964,18 @@ export function startArchiveClient(require: HostRequire) {
 			function showToast(text: string, tone: "success" | "danger" = "success") {
 				globalToast = { text, tone, seq: Date.now() };
 				for (const listener of toastListeners) listener();
+			}
+			async function archiveWorkspaceAndClearView(workspaceId: string, title?: string) {
+				await archivedWorkspaceStore.archive(workspaceId);
+				const items = ctx.workspaces.list?.getSnapshot?.()?.items ?? [];
+				const workspace = items.find((item) => item.workspaceId === workspaceId);
+				const sessSnap = ctx.sessions.list?.getSnapshot?.();
+				const currentId = currentSessionId(sessSnap);
+				if (currentId !== undefined && workspace?.sessionIds.includes(currentId)) {
+					try { uiWorkspaceAt()?.clearMain?.(); } catch {}
+				}
+				const t = getTranslator();
+				showToast(t("hideWorkspace.success", { name: title || workspace?.title || workspaceId }), "success");
 			}
 			function GlobalToastOverlay() {
 				const toast = react.useSyncExternalStore(
@@ -4797,9 +5444,12 @@ export function startArchiveClient(require: HostRequire) {
 					]
 				});
 			}
-			let archiveWsTarget: { workspaceId: string; title: string; count: number } | null = null;
+			type ArchiveWorkspaceOverlayRequest =
+				| { mode?: "sessions"; workspaceId: string; title: string; count: number }
+				| { mode: "hide"; workspaceId: string; title: string; activeCount: number };
+			let archiveWsTarget: ArchiveWorkspaceOverlayRequest | null = null;
 			const archiveWsListeners = new Set<() => void>();
-			const publishArchiveWsTarget = (next: { workspaceId: string; title: string; count: number } | null) => {
+			const publishArchiveWsTarget = (next: ArchiveWorkspaceOverlayRequest | null) => {
 				archiveWsTarget = next;
 				for (const listener of archiveWsListeners) listener();
 			};
@@ -4972,6 +5622,16 @@ export function startArchiveClient(require: HostRequire) {
 				const confirm = () => {
 					setArchiving(true);
 					setError(null);
+					if (request.mode === "hide") {
+						archiveWorkspaceAndClearView(request.workspaceId, request.title).then(() => {
+							setArchiving(false);
+							publishArchiveWsTarget(null);
+						}).catch((err) => {
+							setArchiving(false);
+							setError(formatArchiveError(err, t));
+						});
+						return;
+					}
 					const items = ctx.workspaces.list?.getSnapshot?.()?.items ?? [];
 					const workspace = items.find((item) => item.workspaceId === request.workspaceId);
 					const sessionMap = ctx.sessions.list?.getSnapshot?.()?.byId ?? {};
@@ -4991,6 +5651,7 @@ export function startArchiveClient(require: HostRequire) {
 					});
 				};
 
+				const isHideMode = request.mode === "hide";
 				return (0, react_jsx_runtime.jsxs)("div", {
 					className: "dsham_sidebarCardRoot",
 					children: [
@@ -5002,23 +5663,23 @@ export function startArchiveClient(require: HostRequire) {
 							ref: cardRef,
 							role: "dialog",
 							"aria-modal": true,
-							"aria-label": t("menu.archiveWorkspace"),
+							"aria-label": t(isHideMode ? "hideWorkspace.title" : "menu.archiveWorkspaceSessions"),
 							tabIndex: -1,
 							className: "dsham_sidebarCard",
 							style: cardPos ? { top: cardPos.top, left: cardPos.left, visibility: "visible" } : { visibility: "hidden", top: 0, left: 0 },
 							children: [
 								(0, react_jsx_runtime.jsx)("h3", {
 									className: "dsham_sidebarCardTitle",
-									children: t("archiveWorkspace.title", { n: request.count })
+									children: isHideMode ? t("hideWorkspace.title") : t("archiveWorkspace.title", { n: request.count })
 								}),
 								(0, react_jsx_runtime.jsx)("p", {
 									className: "dsham_sidebarCardDesc",
-									children: t("archiveWorkspace.desc", { name: request.title })
+									children: isHideMode ? t("hideWorkspace.desc", { name: request.title, n: request.activeCount }) : t("archiveWorkspace.desc", { name: request.title })
 								}),
 								archiving && (0, react_jsx_runtime.jsx)("div", {
 									className: "dsham_sidebarCardDesc",
 									role: "status",
-									children: t("archiveWorkspace.pending")
+									children: t(isHideMode ? "hideWorkspace.pending" : "archiveWorkspace.pending")
 								}),
 								error !== null && (0, react_jsx_runtime.jsx)("div", {
 									className: "dsham_sidebarCardError",
@@ -5039,10 +5700,10 @@ export function startArchiveClient(require: HostRequire) {
 										(0, react_jsx_runtime.jsx)("button", {
 											ref: confirmBtnRef,
 											type: "button",
-											className: "dsham_sidebarCardBtn dsham_sidebarCardBtnDanger",
+											className: isHideMode ? "dsham_sidebarCardBtn dsham_sidebarCardBtnCancel" : "dsham_sidebarCardBtn dsham_sidebarCardBtnDanger",
 											disabled: archiving,
 											onClick: confirm,
-											children: t("archiveWorkspace.confirm")
+											children: t(isHideMode ? "hideWorkspace.confirm" : "archiveWorkspace.confirm")
 										})
 									]
 								})
@@ -5110,7 +5771,7 @@ export function startArchiveClient(require: HostRequire) {
 					}
 					const menus = document.querySelectorAll<HTMLElement>('[role="menu"]');
 					for (const menu of menus) {
-						if (menu.querySelector('[data-dsham-archive-workspace="true"], [data-dsham-copy-workspace-path="true"], [data-dsham-open-explorer="true"]')) continue;
+						if (menu.querySelector('[data-dsham-archive-workspace="true"], [data-dsham-hide-workspace="true"], [data-dsham-copy-workspace-path="true"], [data-dsham-open-explorer="true"]')) continue;
 
 						const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'));
 						if (items.length === 0) continue;
@@ -5155,7 +5816,7 @@ export function startArchiveClient(require: HostRequire) {
 
 							const textSpan = document.createElement("span");
 							if (labelRef?.className) textSpan.className = labelRef.className;
-							textSpan.textContent = t("menu.archiveWorkspace");
+							textSpan.textContent = t("menu.archiveWorkspaceSessions");
 
 							archiveBtn.append(iconSpan, textSpan);
 							archiveWrap.append(archiveBtn);
@@ -5254,10 +5915,51 @@ export function startArchiveClient(require: HostRequire) {
 								})();
 							});
 
-							const anchorNode = menu.querySelector('[data-dsham-archive-workspace="true"]')?.parentElement ?? deleteWrap;
+							const anchorNode = menu.querySelector('[data-dsham-archive-workspace="true"]')?.parentElement ?? menu.querySelector('[data-dsham-hide-workspace="true"]')?.parentElement ?? deleteWrap;
 							anchorNode.parentNode?.insertBefore(copyWrap, anchorNode);
 							anchorNode.parentNode?.insertBefore(explorerWrap, anchorNode);
 						}
+
+						const hideWrap = document.createElement("div");
+						hideWrap.className = deleteWrap.className;
+						const hideBtn = document.createElement("button");
+						hideBtn.type = "button";
+						hideBtn.setAttribute("role", "menuitem");
+						hideBtn.dataset.dshamHideWorkspace = "true";
+						hideBtn.className = cleanItemClassName;
+						hideBtn.disabled = false;
+						hideBtn.style.opacity = "";
+						hideBtn.style.cursor = "";
+						const hideIcon = document.createElement("span");
+						hideIcon.setAttribute("aria-hidden", "true");
+						if (iconRef?.className) hideIcon.className = iconRef.className;
+						hideIcon.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 2.5H2.5C1.94772 2.5 1.5 2.94772 1.5 3.5V4.5C1.5 5.05228 1.94772 5.5 2.5 5.5H13.5C14.0523 5.5 14.5 5.05228 14.5 4.5V3.5C14.5 2.94772 14.0523 2.5 13.5 2.5Z"/><path d="M2.5 5.5V13.5C2.5 13.7652 2.60536 14.0196 2.79289 14.2071C2.98043 14.3946 3.23478 14.5 3.5 14.5H12.5C12.7652 14.5 13.0196 14.3946 13.2071 14.2071C13.3946 14.0196 13.5 13.7652 13.5 13.5V5.5"/><path d="M6.5 9.5H9.5"/></svg>`;
+						const hideText = document.createElement("span");
+						if (labelRef?.className) hideText.className = labelRef.className;
+						hideText.textContent = t("menu.archiveWorkspace");
+						hideBtn.append(hideIcon, hideText);
+						hideWrap.append(hideBtn);
+						hideBtn.addEventListener("click", (e) => {
+							e.preventDefault();
+							e.stopPropagation();
+							document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+							const sessionMap = ctx.sessions.list?.getSnapshot?.()?.byId ?? {};
+							const activeIds = collectWorkspaceActiveSessionIds(wsItem, sessionMap);
+							if (activeIds.length > 0) {
+								publishArchiveWsTarget({
+									mode: "hide",
+									workspaceId: currentWs.workspaceId,
+									title: currentWs.title,
+									activeCount: activeIds.length,
+								});
+							} else {
+								void archiveWorkspaceAndClearView(currentWs.workspaceId, currentWs.title).catch((err) => {
+									console.warn("archive-manager: archive workspace failed", err);
+									showToast(formatArchiveError(err, t), "danger");
+								});
+							}
+						});
+						deleteWrap.parentNode?.insertBefore(hideWrap, deleteWrap);
 					}
 				};
 
@@ -5289,7 +5991,7 @@ export function startArchiveClient(require: HostRequire) {
 					unsubscribeSessions?.();
 					unsubscribeWorkspaces?.();
 					injectedItems.clear();
-					for (const item of document.querySelectorAll<HTMLElement>('[data-dsham-archive-workspace="true"], [data-dsham-copy-workspace-path="true"], [data-dsham-open-explorer="true"]')) item.parentElement?.remove();
+					for (const item of document.querySelectorAll<HTMLElement>('[data-dsham-archive-workspace="true"], [data-dsham-hide-workspace="true"], [data-dsham-copy-workspace-path="true"], [data-dsham-open-explorer="true"]')) item.parentElement?.remove();
 				};
 			}
 			function hostSidebarDeclaresSessionMenu() {
@@ -5381,12 +6083,14 @@ export function startArchiveClient(require: HostRequire) {
 				let unregSessionFav: (() => void) | undefined;
 				let unregSessionDel: (() => void) | undefined;
 				let unregMenu: (() => void) | undefined;
+				let unregWorkspaceHide: (() => void) | undefined;
 
 				const cleanup = () => {
 					isNativeSessionMenuMounted = false;
 					try { unregSessionFav?.(); } catch {}
 					try { unregSessionDel?.(); } catch {}
 					try { unregMenu?.(); } catch {}
+					try { unregWorkspaceHide?.(); } catch {}
 					try { unregIcon?.(); } catch {}
 					try { unregStarFill?.(); } catch {}
 					try { unregStarOutline?.(); } catch {}
@@ -5553,7 +6257,7 @@ export function startArchiveClient(require: HostRequire) {
 							if (!hasNativeWorkspaceArchive(ctx.workspaces)) {
 								result.push({
 									id: "archive-workspace",
-									label: t("menu.archiveWorkspace"),
+									label: t("menu.archiveWorkspaceSessions"),
 									icon: { key: "archive-manager.workspace-archive" },
 									disabled: count === 0,
 									separatorBefore: true,
@@ -5568,6 +6272,44 @@ export function startArchiveClient(require: HostRequire) {
 								});
 							}
 							return result;
+						},
+					});
+					unregWorkspaceHide = service.register({
+						id: "archive-manager.workspace-archive",
+						target: "workspace",
+						order: 260,
+						observe: () => [ctx.workspaces.list, ctx.sessions.list, ctx.locale],
+						resolve: ({ workspaceId, displayTitle }: { workspaceId: string; path?: string; displayTitle?: string }) => {
+							const items = ctx.workspaces.list?.getSnapshot?.()?.items ?? [];
+							const workspace = items.find((item) => item.workspaceId === workspaceId);
+							const t = getTranslator();
+							return [{
+								id: "archive-workspace-hide",
+								label: t("menu.archiveWorkspace"),
+								icon: { key: "archive-manager.workspace-archive" },
+								disabled: workspace === undefined,
+								separatorBefore: true,
+								run: () => {
+									const latestItems = ctx.workspaces.list?.getSnapshot?.()?.items ?? [];
+									const latestWs = latestItems.find((item) => item.workspaceId === workspaceId) ?? workspace;
+									const latestMap = ctx.sessions.list?.getSnapshot?.()?.byId ?? {};
+									const activeIds = collectWorkspaceActiveSessionIds(latestWs, latestMap);
+									const resolvedTitle = displayTitle || latestWs?.title || workspaceId;
+									if (activeIds.length > 0) {
+										publishArchiveWsTarget({
+											mode: "hide",
+											workspaceId,
+											title: resolvedTitle,
+											activeCount: activeIds.length,
+										});
+										return;
+									}
+									return archiveWorkspaceAndClearView(workspaceId, resolvedTitle).catch((err) => {
+										console.warn("archive-manager: archive workspace failed", err);
+										showToast(formatArchiveError(err, t), "danger");
+									});
+								},
+							}];
 						},
 					});
 					isNativeSessionMenuMounted = true;
@@ -5666,7 +6408,7 @@ export function startArchiveClient(require: HostRequire) {
 				unarchiveSessions,
 				deleteArchivedSessions,
 				archivedSessionMetadata, openConversation, focusSessionWorkspace, viewState: archiveViewState,
-				favoriteSessions, setSessionFavorite, favoriteSync: favoriteRowStore, organizeBatch, diagnoseOrphanSubagents, cleanOrphanSubagents, diagnoseDeletedWorkspaces, cleanDeletedWorkspaces, diagnoseSessionCaches, rebuildSessionCaches, refreshCacheLists, searchSessionContent, searchArchivedContent, previewArchivedSession,
+				favoriteSessions, setSessionFavorite, favoriteSync: favoriteRowStore, archivedWorkspaceSync: archivedWorkspaceStore, diagnoseReattachableWorkspaces, restoreWorkspaceHistory, organizeBatch, diagnoseOrphanSubagents, cleanOrphanSubagents, diagnoseDeletedWorkspaces, cleanDeletedWorkspaces, diagnoseSessionCaches, rebuildSessionCaches, refreshCacheLists, searchSessionContent, searchArchivedContent, previewArchivedSession,
 				t: ctx.locale.bind(NS)
 			});
 
@@ -5866,6 +6608,11 @@ export function startArchiveClient(require: HostRequire) {
 			ArchiveBundleConfigCard,
 			ArchiveBundleConfigCardWrapper,
 			setupWorkspaceFavoritesOnly,
+			createArchivedWorkspaceStore,
+			partitionWorkspaceRowVisibility,
+			shouldHideGroupSection,
+			collectWorkspaceActiveSessionIds,
+			visibleWorkspaceSessionCount,
 			extendSidebarContentSearch,
 		};
 		exports.apply = apply;

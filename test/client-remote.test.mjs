@@ -97,6 +97,10 @@ root.provide("connection", {
 				: endpoint === "workspaceRegistry/cleanOrphanSubagents" ? { cleanedSessionIds: ["s1"], skippedSessionIds: [], failures: [] }
 				: endpoint === "workspaceRegistry/diagnoseDeletedWorkspaces" ? { count: 1, totalSessions: 2, totalSizeBytes: 512, items: [{ cwd: "/tmp/deleted", title: "deleted", directoryExists: false, unarchivedCount: 1, archivedCount: 1, hiddenCount: 0, totalCount: 2, hasActive: false, totalSizeBytes: 512 }] }
 				: endpoint === "workspaceRegistry/cleanDeletedWorkspaces" ? { cleanedCwds: ["/tmp/deleted"], cleanedSessionIds: ["s1"], skippedCwds: [], failures: [] }
+				: endpoint === "workspaceRegistry/archivedWorkspaces" || endpoint === "workspaceRegistry/archiveWorkspace" ? { archivedWorkspaces: [{ workspaceId: "w1", archivedAt: 1700000000000 }] }
+				: endpoint === "workspaceRegistry/unarchiveWorkspace" ? { archivedWorkspaces: [] }
+				: endpoint === "workspaceRegistry/diagnoseReattachableWorkspaces" ? { count: 1, totalSessions: 2, items: [{ workspaceId: "w1", cwd: "/tmp/re", title: "re", unarchivedCount: 1, archivedCount: 1, hiddenCount: 0, totalCount: 2, hasActive: false, totalSizeBytes: 256 }] }
+				: endpoint === "workspaceRegistry/restoreWorkspaceHistory" ? { workspaceId: "w1", created: false, unarchivedWorkspace: true, restoredSessionIds: ["s1"], skippedSessionIds: [] }
 				: endpoint === "workspaceRegistry/favoriteSessions" || endpoint === "workspaceRegistry/setSessionFavorite" ? { favoriteSessionIds: ["s1"] }
 				: endpoint === "workspaceRegistry/deleteArchivedSessions" ? { requestedSessionIds: ["s1"], deletedSessionIds: ["s1"], skippedSessionIds: [], failures: [] }
 				: endpoint === "workspaceRegistry/archivedSessionMetadata" ? { items: [{ sessionId: "s1", createdAt: 1700000000000 }] }
@@ -164,6 +168,21 @@ test("$mount registers the namespace; ctx.get resolves it and dispatches through
 		const zeroArgDeletedClean = await registry.cleanDeletedWorkspaces({});
 		assert.equal(zeroArgDeletedClean.ok, true);
 		assert.ok(Object.hasOwn(zeroArgDeletedClean.value, "cleanedCwds"));
+		const wsArchList = await registry.archivedWorkspaces();
+		assert.equal(wsArchList.ok, true);
+		assert.deepEqual(wsArchList.value, { archivedWorkspaces: [{ workspaceId: "w1", archivedAt: 1700000000000 }] });
+		const wsArchAdd = await registry.archiveWorkspace({ workspaceId: "w1" });
+		assert.equal(wsArchAdd.ok, true);
+		assert.equal(wsArchAdd.value.archivedWorkspaces.length, 1);
+		const wsArchRm = await registry.unarchiveWorkspace({ workspaceId: "w1" });
+		assert.equal(wsArchRm.ok, true);
+		assert.deepEqual(wsArchRm.value.archivedWorkspaces, []);
+		const wsReattach = await registry.diagnoseReattachableWorkspaces();
+		assert.equal(wsReattach.ok, true);
+		assert.equal(wsReattach.value.count, 1);
+		const wsRestoreHist = await registry.restoreWorkspaceHistory({ cwd: "/tmp/re" });
+		assert.equal(wsRestoreHist.ok, true);
+		assert.deepEqual(wsRestoreHist.value.restoredSessionIds, ["s1"]);
 	} finally {
 		await fiber.dispose();
 	}

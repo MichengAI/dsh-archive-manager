@@ -227,7 +227,15 @@ function buildRoot({
 		announced: [],
 	};
 	const favoriteDomain = new FakeDomain({}, { favoriteSessionIds: [] });
-	ctx.provide("storageDomain", { open: async (spec) => spec.name === "archive_manager_favorites" ? favoriteDomain : domain });
+	const workspaceArchiveDomain = new FakeDomain({}, { archivedWorkspaces: [] });
+	ctx.provide("storageDomain", {
+		open: async (spec) =>
+			spec.name === "archive_manager_favorites"
+				? favoriteDomain
+				: spec.name === "archive_manager_workspaces"
+					? workspaceArchiveDomain
+					: domain,
+	});
 	ctx.provide("sessionPersistence", persistence);
 	ctx.provide("sessionProjectionCache", projCache);
 	ctx.provide("sessions", sessions);
@@ -2535,4 +2543,128 @@ test("diagnoseDeletedWorkspaces/cleanDeletedWorkspaces 排除 dsh-im-session- �
 	assert.equal(existsSync(env.located.get(sParent)), false);
 	assert.equal(existsSync(env.located.get(sChild)), false);
 	assert.equal(existsSync(env.located.get(sImModern)), true, "dsh-im-session- 日志文件必须保留不受影响");
+});
+
+test("archivedWorkspaces/archiveWorkspace/unarchiveWorkspace 支持幂等持久化、删除修剪及 create 自动恢复", async () => {
+	const cwdA = "D:\\\\ws-archive-a";
+	const cwdB = "D:\\\\ws-archive-b";
+	const s1 = SID(501);
+	const s2 = SID(502);
+	const env = buildRoot({
+		headers: [header(s1, cwdA), header(s2, cwdB)],
+		workspaces: {
+			[A]: workspace(cwdA, [s1]),
+			[B]: workspace(cwdB, [s2]),
+		},
+		archived: [s1],
+	});
+	const registry = await mountWorkspaceRegistry(env);
+
+	assert.deepEqual(await registry.archivedWorkspaces(), { archivedWorkspaces: [] });
+	await assert.rejects(registry.archiveWorkspace({ workspaceId: "missing-ws" }), /工作区不存在|unknown|not found/i);
+	await assert.rejects(registry.archiveWorkspace({ workspaceId: "" }), /workspaceId/);
+
+	const archived1 = await registry.archiveWorkspace({ workspaceId: A });
+	assert.equal(archived1.archivedWorkspaces.length, 1);
+	assert.equal(archived1.archivedWorkspaces[0].workspaceId, A);
+	const firstTs = archived1.archivedWorkspaces[0].archivedAt;
+	assert.equal(typeof firstTs, "number");
+
+	// 幂等：重复归档保留原 archivedAt，也不修改会话归档状态或工作区成员
+	const archived2 = await registry.archiveWorkspace({ workspaceId: A });
+	assert.deepEqual(archived2.archivedWorkspaces, [{ workspaceId: A, archivedAt: firstTs }]);
+	assert.deepEqual(env.global.archivedSessionIds, [s1]);
+	assert.deepEqual(registry.get(A).sessionIds, [s1]);
+
+	// 对同一目录再次调用 create（模拟用户「添加工作区」）应自动解除归档
+	const realDirA = env.persistence.headers.find((h) => h.id === s1).cwd;
+	const createdA = await registry.create(realDirA);
+	assert.equal(createdA.id, A);
+	assert.deepEqual(await registry.archivedWorkspaces(), { archivedWorkspaces: [] });
+
+	// 官方删除工作区后，读取 archivedWorkspaces 会自动修剪已不存在的 workspaceId
+	await registry.archiveWorkspace({ workspaceId: B });
+	assert.equal((await registry.archivedWorkspaces()).archivedWorkspaces.length, 1);
+	await registry.delete(B);
+	assert.deepEqual(await registry.archivedWorkspaces(), { archivedWorkspaces: [] });
+
+	// 显式 unarchiveWorkspace 恢复
+	await registry.archiveWorkspace({ workspaceId: A });
+	const unarchived = await registry.unarchiveWorkspace({ workspaceId: A });
+	assert.deepEqual(unarchived, { archivedWorkspaces: [] });
+});
+
+test("diagnoseReattachableWorkspaces 与 restoreWorkspaceHistory 支持新建恢复和已有工作区重连会话", async () => {
+	const cwdDeleted = "D:\\\\restore-deleted-ws";
+	const cwdReadded = "D:\\\\restore-readded-ws";
+	const cwdBlankOnly = "D:\\\\restore-blank-only";
+	const sDelOrd = SID(601);
+	const sDelArch = SID(602);
+	const sDelSub = SID(603);
+	const sDelBlank = SID(604);
+	const sReLinked = SID(605);
+	const sReUnlinked = SID(606);
+	const sReUnlinkedArch = SID(607);
+	const sBlankOnly = SID(608);
+	const sIm = "dsh-im-session-22222222-2222-4222-8222-222222222222";
+
+	const env = buildRoot({
+		headers: [
+			header(sDelOrd, cwdDeleted, { createdAt: 100 }),
+			header(sDelArch, cwdDeleted, { createdAt: 200 }),
+			header(sDelSub, cwdDeleted, { parentSession: sDelOrd, origin: "subagent", createdAt: 300 }),
+			header(sDelBlank, cwdDeleted, { createdAt: 400 }),
+			header(sReLinked, cwdReadded, { createdAt: 100 }),
+			header(sReUnlinked, cwdReadded, { createdAt: 200 }),
+			header(sReUnlinkedArch, cwdReadded, { createdAt: 300 }),
+			header(sBlankOnly, cwdBlankOnly, { createdAt: 100 }),
+		],
+		workspaces: {
+			[A]: workspace(cwdReadded, [sReLinked]),
+			[B]: workspace(cwdBlankOnly, []),
+		},
+		archived: [sDelArch, sReUnlinkedArch],
+	});
+	const realDeletedDir = env.persistence.headers.find((h) => h.id === sDelOrd).cwd;
+	const realReaddedDir = env.persistence.headers.find((h) => h.id === sReLinked).cwd;
+	env.persistence.headers.push(header(sIm, realDeletedDir, { createdAt: 500 }));
+	env.projCache.cachedSnapshot = (h) =>
+		h.id === sDelBlank || h.id === sBlankOnly
+			? { values: { sessionListMetadata: { blank: true } } }
+			: undefined;
+
+	const registry = await mountWorkspaceRegistry(env);
+	// 归档已有工作区 A，验证后续恢复历史能同步解除归档
+	await registry.archiveWorkspace({ workspaceId: A });
+
+	// 1) diagnoseReattachableWorkspaces 只命中存在未关联普通/归档会话的已注册工作区（排除仅 blank 的 B）
+	const reattachable = await registry.diagnoseReattachableWorkspaces();
+	assert.equal(reattachable.count, 1);
+	assert.equal(reattachable.totalSessions, 2);
+	assert.equal(reattachable.items[0].workspaceId, A);
+	assert.equal(reattachable.items[0].cwd, realReaddedDir);
+	assert.equal(reattachable.items[0].unarchivedCount, 1);
+	assert.equal(reattachable.items[0].archivedCount, 1);
+
+	// 2) 对未登记且本地仍在的目录执行 restoreWorkspaceHistory：创建工作区并挂入普通+归档会话，排除 subagent/blank/IM
+	const resDeleted = await registry.restoreWorkspaceHistory({ cwd: realDeletedDir });
+	assert.equal(resDeleted.created, true);
+	assert.deepEqual([...resDeleted.restoredSessionIds].sort(), [sDelOrd, sDelArch].sort());
+	const createdWs = registry.get(resDeleted.workspaceId);
+	assert.ok(createdWs);
+	assert.deepEqual([...createdWs.sessionIds].sort(), [sDelOrd, sDelArch].sort());
+	assert.equal(env.global.archivedSessionIds.includes(sDelArch), true, "恢复归属必须保留原有归档状态");
+
+	// 3) 对已登记工作区执行 restoreWorkspaceHistory：复用工作区、解除归档并补挂未关联会话
+	const resReadded = await registry.restoreWorkspaceHistory({ cwd: realReaddedDir });
+	assert.equal(resReadded.created, false);
+	assert.equal(resReadded.workspaceId, A);
+	assert.equal(resReadded.unarchivedWorkspace, true);
+	assert.deepEqual([...resReadded.restoredSessionIds].sort(), [sReUnlinked, sReUnlinkedArch].sort());
+	assert.deepEqual([...registry.get(A).sessionIds].sort(), [sReLinked, sReUnlinked, sReUnlinkedArch].sort());
+	assert.deepEqual(await registry.archivedWorkspaces(), { archivedWorkspaces: [] });
+	assert.equal((await registry.diagnoseReattachableWorkspaces()).count, 0);
+
+	// 4) 本地目录不存在时拒绝恢复
+	await assert.rejects(registry.restoreWorkspaceHistory({ cwd: join(env.root, "not-exists-dir") }), /目录不存在|not.*exist|directory/i);
 });

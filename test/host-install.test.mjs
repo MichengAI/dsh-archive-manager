@@ -16,22 +16,27 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** 归档入口对网关暴露的全部方法；内部删除与索引清理方法不得成为 RPC。 */
 const ARCHIVE_ENDPOINTS = [
+	"archiveWorkspace",
 	"archivedSessionMetadata",
+	"archivedWorkspaces",
 	"cleanDeletedWorkspaces",
 	"cleanOrphanSubagents",
 	"deleteArchivedSessions",
 	"deleteSession",
 	"diagnoseDeletedWorkspaces",
 	"diagnoseOrphanSubagents",
+	"diagnoseReattachableWorkspaces",
 	"diagnoseSessionCaches",
 	"favoriteSessions",
 	"moveSessionToWorkspace",
 	"previewArchivedSession",
 	"rebuildSessionCaches",
+	"restoreWorkspaceHistory",
 	"searchArchivedContent",
 	"searchSessionContent",
 	"setSessionFavorite",
 	"unarchiveSession",
+	"unarchiveWorkspace",
 ];
 
 /** Map 支撑的存储域表 + 全局状态，满足 storage-domain 契约。 */
@@ -271,4 +276,22 @@ test("远程解绑失败也必须恢复工作区和缓存扩展", async () => {
 	assert.equal(host.cache.delete, undefined);
 	assert.equal(host.registry.deleteSession, undefined);
 	assert.equal(Reflect.get(host.registry, "typertRemote"), undefined);
+});
+
+test("安装入口包装官方 create 以在重新添加目录时自动解除归档，停用后完整还原 create", async () => {
+	const host = await mountOfficialHost();
+	const originalCreate = host.registry.create;
+	const created = await host.registry.create(process.cwd());
+	const fiber = await host.enable();
+	try {
+		assert.notEqual(host.registry.create, originalCreate);
+		await host.call("workspaceRegistry/archiveWorkspace", { input: { workspaceId: created.id } });
+		assert.equal((await host.call("workspaceRegistry/archivedWorkspaces", {})).value.archivedWorkspaces.length, 1);
+		const readded = await host.registry.create(process.cwd());
+		assert.equal(readded.id, created.id);
+		assert.deepEqual((await host.call("workspaceRegistry/archivedWorkspaces", {})).value.archivedWorkspaces, []);
+	} finally {
+		await fiber.dispose();
+	}
+	assert.equal(host.registry.create, originalCreate, "停用后必须还原官方 create 方法");
 });

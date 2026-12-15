@@ -1213,3 +1213,108 @@ test("ArchivedSessionsSection: 点击清理已删除工作区弹窗确认并刷�
     globalThis.window = previousWindow;
   }
 });
+
+test("ArchivedSessionsSection: 工作区页签支持筛选恢复已归档工作区及关联/恢复历史目录", async () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  try {
+    const values = []; let cursor = 0; let effects = []; const cleanups = [];
+    const hooks = { ...statics.react,
+      useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+      useState: initial => { const i = cursor++; if (!(i in values)) values[i] = typeof initial === "function" ? initial() : initial; return [values[i], next => { values[i] = typeof next === "function" ? next(values[i]) : next; }]; },
+      useRef: initial => { const i = cursor++; return values[i] ??= { current: initial }; },
+      useMemo: fn => fn(),
+      useEffect: (fn, deps) => { const i = cursor++; const prev = values[i]; const changed = !prev || !deps || deps.some((d, j) => !Object.is(d, prev[j])); if (changed) { values[i] = deps; effects.push(() => { cleanups[i]?.(); cleanups[i] = fn(); }); } }
+    };
+    const client = factories.get("@michengai/dsh-archive-manager")(name => name === "react" ? hooks : statics[name]);
+    const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+    let archivedWsSnapshot = {
+      ready: true,
+      ids: new Set(["ws-arch"]),
+      entries: new Map([["ws-arch", 1700000000000]]),
+      list: [{ workspaceId: "ws-arch", archivedAt: 1700000000000 }],
+    };
+    const unarchivedCalls = [];
+    const restoreHistoryCalls = [];
+    const props = {
+      sessionStore: source({ byId: { s1: { id: "s1", updatedAt: 10, title: "T1", displayTitle: "T1", running: false }, s2: { id: "s2", updatedAt: 20, title: "T2", displayTitle: "T2", running: false } } }),
+      workspaceStore: source({
+        items: [
+          { workspaceId: "ws-arch", title: "Archived Proj", path: "D:\\\\archived-proj", sessionIds: ["s1"], createdAt: "2026-01-01" },
+          { workspaceId: "ws-reattach", title: "Readded Proj", path: "D:\\\\readded-proj", sessionIds: ["s2"], createdAt: "2026-01-02" },
+        ],
+        archivedSessionIds: [],
+        phase: "ready",
+      }),
+      archivedSessionMetadata: async () => ({ items: [] }),
+      organizeBatch: async () => ({ succeeded: [], skipped: [], failures: [], remaining: [] }),
+      archivedWorkspaceSync: {
+        subscribe: () => () => {},
+        getSnapshot: () => archivedWsSnapshot,
+        unarchive: async (workspaceId) => {
+          unarchivedCalls.push(workspaceId);
+          archivedWsSnapshot = { ready: true, ids: new Set(), entries: new Map(), list: [] };
+          return { archivedWorkspaces: [] };
+        },
+      },
+      diagnoseReattachableWorkspaces: async () => ({
+        count: 1,
+        totalSessions: 2,
+        items: [{ workspaceId: "ws-reattach", cwd: "D:\\\\readded-proj", title: "Readded Proj", unarchivedCount: 2, archivedCount: 0, hiddenCount: 0, totalCount: 2, hasActive: false, totalSizeBytes: 256 }],
+      }),
+      diagnoseDeletedWorkspaces: async () => ({
+        count: 1,
+        totalSessions: 1,
+        totalSizeBytes: 128,
+        items: [{ cwd: "D:\\\\old-proj", title: "old-proj", directoryExists: true, unarchivedCount: 1, archivedCount: 0, hiddenCount: 0, totalCount: 1, hasActive: false, totalSizeBytes: 128 }],
+      }),
+      cleanDeletedWorkspaces: async () => ({ cleanedCwds: [], cleanedSessionIds: [], skippedCwds: [], failures: [] }),
+      restoreWorkspaceHistory: async (input) => {
+        restoreHistoryCalls.push(input);
+        return { workspaceId: "ws-restored", created: input.cwd === "D:\\\\old-proj", unarchivedWorkspace: false, restoredSessionIds: ["s9"], skippedSessionIds: [] };
+      },
+      t: (key, values) => values ? `${key}:${JSON.stringify(values)}` : key,
+    };
+    const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
+    let tree;
+    const render = () => {
+      cursor = 0;
+      tree = client.__test.ArchivedSessionsSection(props);
+      const pending = effects;
+      effects = [];
+      pending.forEach(run => run());
+    };
+    render();
+    await tick();
+    render();
+
+    const tabs = nodes(tree).find(node => node.props?.items?.some?.(item => item.value === "workspaces"));
+    assert.ok(tabs, "SegmentedTabs 必须包含 workspaces 页签");
+    assert.equal(tabs.props.items.length, 3);
+    tabs.props.onChange("workspaces");
+    render();
+    await tick();
+    render();
+
+    const unarchiveBtn = nodes(tree).find(node => node.props?.["data-dsham-unarchive-workspace"] === "ws-arch");
+    assert.ok(unarchiveBtn, "工作区页签应渲染已归档工作区的恢复按钮");
+    await unarchiveBtn.props.onClick();
+    assert.deepEqual(unarchivedCalls, ["ws-arch"]);
+
+    const reattachBtn = nodes(tree).find(node => node.props?.["data-dsham-reattach-workspace"] === "ws-reattach");
+    assert.ok(reattachBtn, "工作区页签应渲染未关联历史会话的重连按钮");
+    await reattachBtn.props.onClick();
+
+    const restoreHistBtn = nodes(tree).find(node => node.props?.["data-dsham-restore-history-cwd"] === "D:\\\\old-proj");
+    assert.ok(restoreHistBtn, "工作区页签应渲染本地仍在目录的恢复工作区按钮");
+    await restoreHistBtn.props.onClick();
+
+    assert.deepEqual(restoreHistoryCalls, [{ cwd: "D:\\\\readded-proj" }, { cwd: "D:\\\\old-proj" }]);
+    for (const cleanup of cleanups) cleanup?.();
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});

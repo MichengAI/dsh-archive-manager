@@ -34,6 +34,8 @@ import { defineDomain } from "@deepseek-ai/dsh-storage-domain";
 import { favoriteInputSchema, favoriteStateSchema, favoriteInvocations } from "./archive-organizer.js";
 import { cleanDeletedWorkspacesTargetSchema, deletedWorkspaceInvocations } from "./deleted-workspace-contract.js";
 import type { CleanDeletedWorkspacesFailure, CleanDeletedWorkspacesResult, DeletedWorkspaceDiagnosis, DeletedWorkspaceResidual } from "./deleted-workspace-contract.js";
+import { archivedWorkspacesStateSchema, restoreWorkspaceHistoryInputSchema, workspaceArchiveInputSchema, workspaceArchiveInvocations } from "./workspace-archive-contract.js";
+import type { ArchivedWorkspaceEntry, ArchivedWorkspacesState, ReattachableWorkspaceGroup, ReattachableWorkspacesDiagnosis, RestoreWorkspaceHistoryResult } from "./workspace-archive-contract.js";
 import { moveSessionToWorkspace } from "./session-move.js";
 import type { SessionMoveResult, SessionMoveContext } from "./session-move.js";
 
@@ -41,6 +43,10 @@ const favoriteDomainSpec = defineDomain({
 	name: "archive_manager_favorites", version: 1, tables: {},
 	// 宿主运行时仅调用 parse/safeParse；兼容早期同构 schema，不新增 Zod 运行依赖。
 	global: { schema: favoriteStateSchema as unknown as DomainGlobalSpec<{ favoriteSessionIds: string[] }>["schema"], initial: { favoriteSessionIds: [] as string[] } },
+});
+const archivedWorkspacesDomainSpec = defineDomain({
+	name: "archive_manager_workspaces", version: 1, tables: {},
+	global: { schema: archivedWorkspacesStateSchema as unknown as DomainGlobalSpec<ArchivedWorkspacesState>["schema"], initial: { archivedWorkspaces: [] as ArchivedWorkspaceEntry[] } },
 });
 //#region lib/types/index.js
 /**
@@ -196,6 +202,11 @@ const ARCHIVE_REMOTE_METHODS = [
 	"cleanOrphanSubagents",
 	"diagnoseDeletedWorkspaces",
 	"cleanDeletedWorkspaces",
+	"archivedWorkspaces",
+	"archiveWorkspace",
+	"unarchiveWorkspace",
+	"diagnoseReattachableWorkspaces",
+	"restoreWorkspaceHistory",
 	"moveSessionToWorkspace",
 ] as const;
 function markRemoteMethod(instance: object, method: string) {
@@ -366,6 +377,7 @@ const ARCHIVE_MANAGER_INVOCATIONS = [
 	...favoriteInvocations(),
 	...discoveryInvocations(),
 	...deletedWorkspaceInvocations(),
+	...workspaceArchiveInvocations(),
 	{
 		id: "@michengai/dsh-archive-manager#workspaceRegistry/unarchiveSession",
 		service: "workspaceRegistry",
@@ -544,8 +556,9 @@ export function bindArchiveManagerRemote(ctx: Context): () => void {
 		return () => {};
 	}
 }
-type RestorableWorkspaceConstructor = new (ctx: Context) => InstanceType<WorkspaceConstructor> & {
+type RestorableWorkspaceConstructor = new (ctx: Context) => Omit<InstanceType<WorkspaceConstructor>, "create"> & {
 	unarchiveSession(sessionId: string): Promise<unknown>;
+	create(path: string, title?: string): ReturnType<InstanceType<WorkspaceConstructor>["create"]>;
 };
 const missingCacheSources = new WeakMap<object, Map<string, string>>();
 function isSessionNotFoundError(error: unknown, sessionId?: string): boolean {
@@ -568,11 +581,94 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	];
 	declare typertRemote: TypertGatewayBinding<this>;
 	declare favoriteDomainPromise: Promise<Domain<typeof favoriteDomainSpec>> | undefined;
+	declare archivedWorkspacesDomainPromise: Promise<Domain<typeof archivedWorkspacesDomainSpec>> | undefined;
 	constructor(ctx: Context) {
 		super(ctx);
 		this.typertRemote = bindTypertRemote(this, this.name);
 		for (const method of ARCHIVE_REMOTE_METHODS) markRemoteMethod(this, method);
 		registerHostRemote(this.ctx);
+	}
+	/** 独立工作区归档域：只保存插件隐藏的工作区 ID 与归档时间，不改写官方工作区数据结构。 */
+	async archivedWorkspacesDomain() {
+		if (!this.archivedWorkspacesDomainPromise) {
+			this.archivedWorkspacesDomainPromise = this.ctx.storageDomain.open(archivedWorkspacesDomainSpec).then((domain) => {
+				this.ctx.effect(() => () => domain.close(), "archive-manager: 工作区归档存储关闭");
+				return domain;
+			}).catch((error) => { this.archivedWorkspacesDomainPromise = undefined; throw error; });
+		}
+		return this.archivedWorkspacesDomainPromise;
+	}
+	private readArchivedWorkspacesRaw(domain: Domain<typeof archivedWorkspacesDomainSpec>): ArchivedWorkspacesState {
+		const raw = domain.global.get() as unknown as Record<string, unknown> | undefined;
+		if (raw !== null && typeof raw === "object" && !Array.isArray(raw) && raw.archivedWorkspaces === undefined) {
+			return { archivedWorkspaces: [] };
+		}
+		return archivedWorkspacesStateSchema.parse(raw);
+	}
+	private pruneArchivedWorkspaces(entries: readonly ArchivedWorkspaceEntry[]): ArchivedWorkspaceEntry[] {
+		const validIds = new Set(this.requireState().workspaceIds);
+		return entries.filter((entry) => validIds.has(entry.workspaceId));
+	}
+	async archivedWorkspaces(): Promise<ArchivedWorkspacesState> {
+		return this.enqueueOperation(async () => {
+			const domain = await this.archivedWorkspacesDomain();
+			const state = this.readArchivedWorkspacesRaw(domain);
+			const kept = this.pruneArchivedWorkspaces(state.archivedWorkspaces);
+			if (kept.length !== state.archivedWorkspaces.length) {
+				await domain.global.set({ archivedWorkspaces: kept });
+			}
+			return { archivedWorkspaces: kept };
+		});
+	}
+	async archiveWorkspace(input: unknown): Promise<ArchivedWorkspacesState> {
+		const { workspaceId } = workspaceArchiveInputSchema.parse(input);
+		return this.enqueueOperation(async () => {
+			if (!this.requireState().workspaceIds.includes(workspaceId) || this.get(workspaceId as never) === undefined) {
+				throw new Error(`工作区不存在: ${workspaceId}`);
+			}
+			const domain = await this.archivedWorkspacesDomain();
+			const state = this.readArchivedWorkspacesRaw(domain);
+			const kept = this.pruneArchivedWorkspaces(state.archivedWorkspaces);
+			if (!kept.some((entry) => entry.workspaceId === workspaceId)) {
+				kept.push({ workspaceId, archivedAt: Date.now() });
+			}
+			const next = archivedWorkspacesStateSchema.parse({ archivedWorkspaces: kept });
+			await domain.global.set(next);
+			return next;
+		});
+	}
+	async unarchiveWorkspace(input: unknown): Promise<ArchivedWorkspacesState> {
+		const { workspaceId } = workspaceArchiveInputSchema.parse(input);
+		return this.enqueueOperation(async () => {
+			const domain = await this.archivedWorkspacesDomain();
+			const state = this.readArchivedWorkspacesRaw(domain);
+			const kept = this.pruneArchivedWorkspaces(state.archivedWorkspaces);
+			const filtered = kept.filter((entry) => entry.workspaceId !== workspaceId);
+			const next = archivedWorkspacesStateSchema.parse({ archivedWorkspaces: filtered });
+			if (filtered.length !== state.archivedWorkspaces.length) {
+				await domain.global.set(next);
+			}
+			return next;
+		});
+	}
+	async unarchiveWorkspaceIfArchived(workspaceId: string): Promise<boolean> {
+		return this.enqueueOperation(async () => {
+			const domain = await this.archivedWorkspacesDomain();
+			const state = this.readArchivedWorkspacesRaw(domain);
+			if (!state.archivedWorkspaces.some((entry) => entry.workspaceId === workspaceId)) {
+				return false;
+			}
+			const kept = this.pruneArchivedWorkspaces(state.archivedWorkspaces).filter((entry) => entry.workspaceId !== workspaceId);
+			await domain.global.set(archivedWorkspacesStateSchema.parse({ archivedWorkspaces: kept }));
+			return true;
+		});
+	}
+	override async create(path: string, title?: string) {
+		const entity = await super.create(path, title);
+		if (entity?.id) {
+			await this.unarchiveWorkspaceIfArchived(entity.id);
+		}
+		return entity;
 	}
 	/** 只读取归档日志；已有实时实例读取快照，不调用 prepare、enter 或恢复接口。 */
 	async readArchivedConversation(sessionId: string) {
@@ -1588,7 +1684,120 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			return { cleanedCwds, cleanedSessionIds, skippedCwds, failures };
 		});
 	}
+	async diagnoseReattachableWorkspaces(): Promise<ReattachableWorkspacesDiagnosis> {
+		const { groups } = await this.collectWorkspaceHistoryGroups("reattachable");
+		const items = groups
+			.filter((group) => group.workspaceId !== void 0 && group.unarchivedCount + group.archivedCount > 0)
+			.map((group) => ({
+				workspaceId: group.workspaceId!,
+				cwd: group.cwd,
+				title: group.title,
+				unarchivedCount: group.unarchivedCount,
+				archivedCount: group.archivedCount,
+				hiddenCount: group.hiddenCount,
+				totalCount: group.headers.length,
+				hasActive: group.activeDetails.length > 0,
+				totalSizeBytes: group.totalSizeBytes,
+			}));
+		return {
+			count: items.length,
+			totalSessions: items.reduce((sum, item) => sum + item.unarchivedCount + item.archivedCount, 0),
+			items,
+		};
+	}
+	async restoreWorkspaceHistory(input: unknown): Promise<RestoreWorkspaceHistoryResult> {
+		const { cwd } = restoreWorkspaceHistoryInputSchema.parse(input);
+		let infoStat;
+		try {
+			infoStat = await stat(cwd);
+		} catch {
+			throw new Error(`目录不存在，无法恢复工作区: ${cwd}`);
+		}
+		if (!infoStat.isDirectory()) {
+			throw new Error(`目录不存在，无法恢复工作区: ${cwd}`);
+		}
+		let canonicalPath = cwd;
+		try {
+			canonicalPath = await realpath(cwd);
+		} catch {
+			// 保留传入路径
+		}
+		const normalizeKey = (rawPath: string): string => {
+			const resolved = normalize(resolve(rawPath));
+			const root = parse(resolved).root;
+			const trimmed = resolved === root ? resolved : resolved.replace(/[\\/]+$/, "");
+			return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
+		};
+		const targetLexicalKey = normalizeKey(cwd);
+		const targetCanonicalKey = normalizeKey(canonicalPath);
+
+		const state = this.requireState();
+		const table = this.requireTable();
+		let existingWorkspaceId: string | undefined;
+		for (const workspaceId of state.workspaceIds) {
+			const ws = table.get(workspaceId);
+			if (ws === void 0 || typeof ws.path !== "string" || ws.path.length === 0) continue;
+			const wsLex = normalizeKey(ws.path);
+			let wsCan = wsLex;
+			try {
+				wsCan = normalizeKey(await realpath(ws.path));
+			} catch {
+				// 保留词法路径
+			}
+			if (wsLex === targetLexicalKey || wsCan === targetCanonicalKey || wsLex === targetCanonicalKey || wsCan === targetLexicalKey) {
+				existingWorkspaceId = workspaceId;
+				break;
+			}
+		}
+
+		// create / unarchiveWorkspaceIfArchived / attachSession 各自内部会调用 enqueueOperation，不可套在外层锁内，以免死锁。
+		let created = false;
+		let unarchivedWorkspace = false;
+		let entity = existingWorkspaceId !== void 0 ? this.get(existingWorkspaceId as never) : undefined;
+		if (entity === undefined) {
+			entity = await this.create(canonicalPath);
+			created = true;
+		} else {
+			unarchivedWorkspace = await this.unarchiveWorkspaceIfArchived(entity.id);
+		}
+
+		const { groups: reattachableGroups } = await this.collectWorkspaceHistoryGroups("reattachable");
+		const matchedGroup = reattachableGroups.find((group) => group.workspaceId === entity.id);
+		const restoredSessionIds: string[] = [];
+		const skippedSessionIds: string[] = [];
+		if (matchedGroup !== void 0) {
+			const visibleHeaders: Header[] = [];
+			for (const header of matchedGroup.headers) {
+				const snapshot = this.readCachedProjections(header, ["sessionListMetadata"]);
+				const rawMeta = (snapshot?.values as Record<string, unknown> | undefined)?.sessionListMetadata;
+				const isBlank = typeof rawMeta === "object" && rawMeta !== null && !Array.isArray(rawMeta) && (rawMeta as Record<string, unknown>).blank === true;
+				const isHidden = header.origin === "subagent" || header.origin === "side" || isBlank;
+				if (isHidden) skippedSessionIds.push(header.id);
+				else visibleHeaders.push(header);
+			}
+			visibleHeaders.sort((a, b) => (Number(a.createdAt ?? 0) - Number(b.createdAt ?? 0)));
+			for (const header of visibleHeaders) {
+				try {
+					await entity.attachSession(header.id as never);
+					restoredSessionIds.push(header.id);
+				} catch {
+					skippedSessionIds.push(header.id);
+				}
+			}
+		}
+
+		return {
+			workspaceId: entity.id,
+			created,
+			unarchivedWorkspace,
+			restoredSessionIds,
+			skippedSessionIds,
+		};
+	}
 	async collectDetachedWorkspaceGroups() {
+		return this.collectWorkspaceHistoryGroups("detached");
+	}
+	async collectWorkspaceHistoryGroups(mode: "detached" | "reattachable" = "detached") {
 		const lexicalNormalizePath = (rawPath: string): string => {
 			const resolved = normalize(resolve(rawPath));
 			const root = parse(resolved).root;
@@ -1631,15 +1840,21 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		const state = this.requireState();
 		const table = this.requireTable();
 		const accountedSessionIds = new Set<string>();
-		const registeredKeys = new Set<string>();
+		const registeredByKey = new Map<string, { workspaceId: string; path: string; title: string }>();
 		for (const workspaceId of state.workspaceIds) {
 			const ws = table.get(workspaceId);
 			if (ws === void 0) continue;
 			for (const sessionId of ws.sessionIds) accountedSessionIds.add(sessionId);
 			if (typeof ws.path === "string" && ws.path.length > 0) {
-				registeredKeys.add(lexicalNormalizePath(ws.path));
+				const lexKey = lexicalNormalizePath(ws.path);
 				const resolved = await resolvePath(ws.path, pathCache);
-				registeredKeys.add(resolved.canonicalKey);
+				const meta = {
+					workspaceId,
+					path: resolved.displayPath,
+					title: (typeof ws.title === "string" && ws.title.length > 0 ? ws.title : basename(resolved.displayPath)) || resolved.displayPath,
+				};
+				registeredByKey.set(lexKey, meta);
+				registeredByKey.set(resolved.canonicalKey, meta);
 			}
 		}
 
@@ -1661,6 +1876,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 
 		const archivedSet = new Set(state.archivedSessionIds);
 		const groupsMap = new Map<string, {
+			workspaceId?: string;
 			canonicalKey: string;
 			cwd: string;
 			title: string;
@@ -1677,14 +1893,18 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			if (accountedSessionIds.has(header.id) || isImSessionId(header.id)) continue;
 			if (typeof header.cwd !== "string" || header.cwd.length === 0 || !isAbsolute(header.cwd)) continue;
 			const info = await resolvePath(header.cwd, pathCache);
-			if (registeredKeys.has(info.canonicalKey) || registeredKeys.has(info.lexicalKey)) continue;
+			const registered = registeredByKey.get(info.canonicalKey) ?? registeredByKey.get(info.lexicalKey);
+			if (mode === "detached" && registered !== void 0) continue;
+			if (mode === "reattachable" && registered === void 0) continue;
 
-			let group = groupsMap.get(info.canonicalKey);
+			const groupKey = mode === "reattachable" ? registered!.workspaceId : info.canonicalKey;
+			let group = groupsMap.get(groupKey);
 			if (group === void 0) {
-				const title = basename(info.displayPath) || info.displayPath;
+				const title = registered?.title ?? (basename(info.displayPath) || info.displayPath);
 				group = {
+					workspaceId: registered?.workspaceId,
 					canonicalKey: info.canonicalKey,
-					cwd: info.displayPath,
+					cwd: registered?.path ?? info.displayPath,
 					title,
 					directoryExists: info.directoryExists,
 					unarchivedCount: 0,
@@ -1694,7 +1914,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 					totalSizeBytes: 0,
 					headers: [],
 				};
-				groupsMap.set(info.canonicalKey, group);
+				groupsMap.set(groupKey, group);
 			}
 
 			const snapshot = this.readCachedProjections(header, ["sessionListMetadata"]);
@@ -1826,6 +2046,9 @@ export function installArchiveWorkspace(registry: object): () => void {
 	const restoreRemote = bindOverlayRemote(registry);
 	const originalUnarchive = target.unarchiveSession as (this: object, id: string) => Promise<unknown>;
 	const unarchiveDescriptor = Object.getOwnPropertyDescriptor(target, "unarchiveSession");
+	const originalCreate = target.create as (this: object, path: string, title?: string) => Promise<unknown>;
+	const createDescriptor = Object.getOwnPropertyDescriptor(target, "create");
+	const unarchiveIfArchived = ArchiveWorkspaceRegistry.prototype.unarchiveWorkspaceIfArchived;
 	const restoredMethods: { name: string; hadOwn: boolean; previous: unknown }[] = [];
 	const copiedMethods: string[] = [];
 	for (const name of Object.getOwnPropertyNames(ArchiveWorkspaceRegistry.prototype)) {
@@ -1844,6 +2067,19 @@ export function installArchiveWorkspace(registry: object): () => void {
 					return { archivedSessionIds: [...this.requireState().archivedSessionIds] };
 				},
 			});
+		} else if (name === "create") {
+			Object.defineProperty(target, name, {
+				configurable: createDescriptor?.configurable ?? true,
+				enumerable: createDescriptor?.enumerable ?? true,
+				writable: true,
+				value: async function (this: object, path: string, title?: string) {
+					const entity = await originalCreate.call(this, path, title);
+					if (entity && typeof entity === "object" && "id" in entity && typeof (entity as { id?: unknown }).id === "string") {
+						await unarchiveIfArchived.call(this, (entity as { id: string }).id);
+					}
+					return entity;
+				},
+			});
 		} else target[name] = method;
 		copiedMethods.push(name);
 	}
@@ -1855,6 +2091,7 @@ export function installArchiveWorkspace(registry: object): () => void {
 		restoreRemote();
 		for (const item of restoredMethods.reverse()) {
 			if (item.name === "unarchiveSession" && unarchiveDescriptor !== undefined) Object.defineProperty(target, item.name, unarchiveDescriptor);
+			else if (item.name === "create" && createDescriptor !== undefined) Object.defineProperty(target, item.name, createDescriptor);
 			else if (item.hadOwn) target[item.name] = item.previous;
 			else delete target[item.name];
 		}
