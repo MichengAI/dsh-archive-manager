@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.9.1] - 2026-12-16
+
+- **Verified compatibility with DeepSeek Harness `0.3.0-rc.3`**:
+  - **Latest host verified**: session archiving and unarchiving, cross-workspace session moves, workspace archiving and history recovery, and the settings UI all work normally on DeepSeek Harness `0.3.0-rc.3`, preserving compatibility from `0.2.2-rc.1` up to before `0.4.0`;
+  - **Support matrix and documentation updated**: the verified host matrix now covers `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, and `0.3.0-rc.3`, with multi-language README compatibility notes updated to match.
+
 ## [1.9.0] - 2026-12-16
 
 ### Features
