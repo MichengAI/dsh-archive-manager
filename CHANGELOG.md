@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.9.0] - 2026-12-16
+
+### Features
+
+- **Workspace archiving (hide from sidebar & restore)**: Added workspace-level archiving in the sidebar workspace context menu so you can hide a workspace from the sidebar without deleting host records or altering the ownership or archive state of its conversations. If any task in the workspace (including child agents) is still running or awaiting confirmation, a confirmation dialog warns that background work will continue. Archiving clears the main view when it is displaying a conversation from that workspace, and re-adding the same folder or opening any unarchived conversation in **Settings → Archived sessions** automatically unarchives and restores the workspace to the sidebar (#138).
+- **New "Workspaces" tab & history recovery under Settings → Archived sessions**: Added a **Workspaces** tab alongside **Archived** and **Unarchived** with search by workspace name or folder path (#138):
+  - **Archived workspaces**: Lists hidden workspaces with folder path, session count, and archive timestamp, with a one-click **Restore workspace** action.
+  - **Unlinked workspace history**: Collects historical sessions whose folder is still on disk after a workspace was removed or re-added separately. When the workspace already exists in the sidebar, click **Reattach sessions** to relink its historical unarchived and archived chats; when the workspace was deleted while its local directory remains on disk, click **Restore workspace** (available both on the **Workspaces** tab and in the organizer's deleted-workspaces card) to recreate the workspace and recover historical sessions, with clear counts if any individual chat fails to attach.
+
+### Behavior Changes
+
+- **Split workspace context menu actions**: In hosts without a built-in batch archive action, the existing action that archives all unarchived conversations inside a workspace is now labeled **Archive all conversations**, while **Archive workspace** now hides the workspace itself without archiving its chats. On newer hosts that already provide a native batch archive action, the plugin shows **Archive workspace** alongside folder path actions without duplicating the batch-chat item (#138).
+
 ## [1.8.3] - 2026-12-15
 
 ### Features
