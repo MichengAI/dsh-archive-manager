@@ -1,5 +1,5 @@
 // 同代宿主的依赖范围允许后续版本；隔离验收固定传递依赖，避免宿主混版。
-// 覆盖仍支持的里程碑宿主：0.2.2-rc.1、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2 与 0.3.0-rc.3。
+// 覆盖仍支持的里程碑宿主：0.2.2-rc.1、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 与 0.3.0-rc.4。
 export function cordisTestDependencies(cordisVersion) {
 	const bundles = {
 		"4.1.0": {
@@ -77,13 +77,14 @@ export function hasSessionDataSplit(version) {
 }
 
 export function hostTestOverrides(version) {
-	// 里程碑宿主版本：0.2.2 下界 / 末版、0.3.0-rc.1、0.3.0-rc.2 与 0.3.0-rc.3。
+	// 里程碑宿主版本：0.2.2 下界 / 末版、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 与 0.3.0-rc.4。
 	const supported = [
 		"0.2.2-rc.1",
 		"0.2.2-rc.5",
 		"0.3.0-rc.1",
 		"0.3.0-rc.2",
 		"0.3.0-rc.3",
+		"0.3.0-rc.4",
 	];
 	if (!supported.includes(version)) return {};
 	const split = hasSessionDataSplit(version);
