@@ -416,6 +416,7 @@ minimumReleaseAgeExclude:
   - '@deepseek-ai/cosmokit@1.10.1'
   - '@deepseek-ai/schemastery@3.20.1'
   - '@deepseek-ai/dsh-api-gateway@0.3.0-rc.3'
+  - '@deepseek-ai/dsh-atomic-write@0.3.0-rc.3'
   - '@deepseek-ai/dsh-brand@0.3.0-rc.3'
   - '@deepseek-ai/dsh-client-connection@0.3.0-rc.3'
   - '@deepseek-ai/dsh-client-locale@0.3.0-rc.3'
