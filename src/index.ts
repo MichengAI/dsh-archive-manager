@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Context } from "@deepseek-ai/cordis";
+import type { Context, Volatile } from "@deepseek-ai/cordis";
+import type {} from "@deepseek-ai/dsh-settings";
+import z from "@deepseek-ai/schemastery";
 //#region lib/types/index.js
 /**
  * @michengai/dsh-archive-manager 根宿主入口。
@@ -8,19 +10,33 @@ import type { Context } from "@deepseek-ai/cordis";
  * 不再另插一条可以单独停用的 host 行。浏览器端由 package.json 的
  * `dsh.client` 声明发现，对应同一个插件入口。
  */
-import { getEntryLocation, getSidebarFavoriteStarMode, setEntryLocation, setSidebarFavoriteStarMode } from "./plugin-settings.js";
-import type { FavoriteStarMode } from "./plugin-settings.js";
+import {
+	DEFAULT_ENTRY_LOCATION,
+	DEFAULT_FAVORITE_STAR_MODE,
+	ENTRY_LOCATIONS,
+	FAVORITE_STAR_MODES,
+	type EntryLocation,
+	type FavoriteStarMode,
+} from "./plugin-settings.js";
 import { symbols } from "@deepseek-ai/cordis";
 import { apply as installHost, inject as hostInject } from "./host-install.js";
 import { authorizeExplorerPath } from "./explorer-path-policy.js";
 import { revealPathInSystem } from "./native-explorer.js";
 
-export interface PluginConfig {}
+export interface PluginConfig {
+	/** 归档管理入口展示位置 */
+	entryLocation: Volatile<EntryLocation>;
+	/** 侧栏收藏星标展示模式 */
+	sidebarFavoriteStar: Volatile<FavoriteStarMode>;
+}
+
+const Config = z.object({
+	entryLocation: z.union([...ENTRY_LOCATIONS]).default(DEFAULT_ENTRY_LOCATION).volatile(),
+	sidebarFavoriteStar: z.union([...FAVORITE_STAR_MODES]).default(DEFAULT_FAVORITE_STAR_MODE).volatile(),
+});
 
 const inject = ["webServer", ...hostInject];
 
-const SIDEBAR_ENTRY_ENDPOINT = "/api/michengai/dsh-archive-manager/sidebar-entry";
-const SIDEBAR_FAVORITE_STAR_ENDPOINT = "/api/michengai/dsh-archive-manager/sidebar-favorite-star";
 const OPEN_IN_EXPLORER_ENDPOINT = "/api/michengai/dsh-archive-manager/open-in-explorer";
 
 const TRUSTED_MUTATION_HEADER = "x-michengai-archive-settings";
@@ -125,91 +141,7 @@ type HostContext = Context & {
 
 function registerSettingsRoutes(ctx: HostContext): () => void {
 	const server = rawService(ctx.webServer as object);
-	releaseManagedRoute(server, SIDEBAR_ENTRY_ENDPOINT);
-	releaseManagedRoute(server, SIDEBAR_FAVORITE_STAR_ENDPOINT);
 	releaseManagedRoute(server, OPEN_IN_EXPLORER_ENDPOINT);
-
-	const disposeSidebar = ctx.webServer.register({
-		kind: "exact",
-		path: SIDEBAR_ENTRY_ENDPOINT,
-		handler: async (request: IncomingMessage, response: ServerResponse) => {
-			if (request.method === "GET" || request.method === "HEAD") {
-				const location = await getEntryLocation();
-				sendJson(response, 200, { ok: true, location, enabled: location !== "settings" });
-				return;
-			}
-			if (request.method === "POST") {
-				if (!isTrustedLocalRequest(request)) {
-					sendJson(response, 403, { ok: false, error: "已拒绝非本机同源请求。" });
-					return;
-				}
-				const body = await readJsonBody(request);
-				if (!body) {
-					sendJson(response, 400, { ok: false, error: "请求体不能为空" });
-					return;
-				}
-				if (typeof body.location === "string") {
-					if (body.location !== "both" && body.location !== "sidebar" && body.location !== "settings") {
-						sendJson(response, 400, { ok: false, error: "location 必须是 both、sidebar 或 settings" });
-						return;
-					}
-					const location = await setEntryLocation(body.location);
-					sendJson(response, 200, { ok: true, location, enabled: location !== "settings" });
-					return;
-				}
-				if (typeof body.enabled === "boolean") {
-					const location = await setEntryLocation(body.enabled ? "both" : "settings");
-					sendJson(response, 200, { ok: true, location, enabled: location !== "settings" });
-					return;
-				}
-				sendJson(response, 400, { ok: false, error: "缺少合法的 location 或 enabled 参数" });
-				return;
-			}
-			response.writeHead(405, { allow: "GET, HEAD, POST" });
-			response.end();
-		},
-	});
-
-	const disposeFavoriteStar = ctx.webServer.register({
-		kind: "exact",
-		path: SIDEBAR_FAVORITE_STAR_ENDPOINT,
-		handler: async (request: IncomingMessage, response: ServerResponse) => {
-			if (request.method === "GET" || request.method === "HEAD") {
-				const mode = await getSidebarFavoriteStarMode();
-				sendJson(response, 200, { ok: true, mode, enabled: mode !== "none" });
-				return;
-			}
-			if (request.method === "POST") {
-				if (!isTrustedLocalRequest(request)) {
-					sendJson(response, 403, { ok: false, error: "已拒绝非本机同源请求。" });
-					return;
-				}
-				const body = await readJsonBody(request);
-				if (!body) {
-					sendJson(response, 400, { ok: false, error: "请求体不能为空" });
-					return;
-				}
-				let targetMode: FavoriteStarMode | undefined;
-				if (typeof body.mode === "string") {
-					if (body.mode !== "all" && body.mode !== "favorites" && body.mode !== "none") {
-						sendJson(response, 400, { ok: false, error: "mode 必须是 all、favorites 或 none" });
-						return;
-					}
-					targetMode = body.mode;
-				} else if (typeof body.enabled === "boolean") {
-					targetMode = body.enabled ? "all" : "none";
-				} else {
-					sendJson(response, 400, { ok: false, error: "缺少合法的 mode 或 enabled 参数" });
-					return;
-				}
-				const mode = await setSidebarFavoriteStarMode(targetMode);
-				sendJson(response, 200, { ok: true, mode, enabled: mode !== "none" });
-				return;
-			}
-			response.writeHead(405, { allow: "GET, HEAD, POST" });
-			response.end();
-		},
-	});
 
 	const disposeOpenExplorer = ctx.webServer.register({
 		kind: "exact",
@@ -244,13 +176,22 @@ function registerSettingsRoutes(ctx: HostContext): () => void {
 	});
 
 	return () => {
-		try { disposeSidebar(); } catch {}
-		try { disposeFavoriteStar(); } catch {}
 		try { disposeOpenExplorer(); } catch {}
 	};
 }
 
 async function apply(ctx: Context, _config?: PluginConfig) {
+	// 自有插件详情页设置卡负责编辑，通知宿主不额外自动生成配置页面；settings 缺失时静默跳过。
+	let disposeSettingsPolicy: (() => void) | undefined;
+	if (typeof ctx.inject === "function") {
+		const policyFiber = ctx.inject(["settings"], (child) => {
+			child.effect(() => ctx.fiber ? child.settings.configure({ auto: false }, ctx.fiber) : () => {});
+		});
+		disposeSettingsPolicy = () => {
+			try { (policyFiber as unknown as { dispose?: () => void })?.dispose?.(); } catch {}
+		};
+	}
+
 	let disposeSettingsRoutes = () => {};
 
 	try {
@@ -264,15 +205,20 @@ async function apply(ctx: Context, _config?: PluginConfig) {
 		disposeHost = await installHost(ctx);
 	} catch (error) {
 		disposeSettingsRoutes();
+		disposeSettingsPolicy?.();
 		throw error;
 	}
 	return async () => {
 		try {
 			disposeSettingsRoutes();
 		} finally {
-			await disposeHost();
+			try {
+				disposeSettingsPolicy?.();
+			} finally {
+				await disposeHost();
+			}
 		}
 	};
 }
 //#endregion
-export { apply, inject, registerSettingsRoutes, OPEN_IN_EXPLORER_ENDPOINT, SIDEBAR_FAVORITE_STAR_ENDPOINT };
+export { apply, Config, inject, registerSettingsRoutes, OPEN_IN_EXPLORER_ENDPOINT };

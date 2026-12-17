@@ -2,167 +2,99 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createServer } from 'node:http'
 import test from 'node:test'
 import React from 'react'
-import { getEntryLocation, getSidebarEntry, setEntryLocation, setSidebarEntry } from '../src/plugin-settings.ts'
-import { apply as applyPlugin } from '../src/index.ts'
-import { listenOnFetchablePort } from './helpers/safe-listen.mjs'
+import { Context, resolveConfig } from '@deepseek-ai/cordis'
+import {
+  ARCHIVE_MANAGER_SETTINGS_NAMESPACE,
+  DEFAULT_ENTRY_LOCATION,
+  DEFAULT_FAVORITE_STAR_MODE,
+  ENTRY_LOCATIONS,
+  normalizeArchiveManagerSettings,
+  normalizeEntryLocation,
+} from '../src/plugin-settings.ts'
+import {
+  apply as applyPlugin,
+  Config as HostConfig,
+  OPEN_IN_EXPLORER_ENDPOINT,
+} from '../src/index.ts'
 
-test('入口位置配置（三合一）：设置方法、持久化与 HTTP API', async () => {
-  const temporary = await mkdtemp(join(tmpdir(), 'dsh-archive-sidebar-test-'))
+test('入口位置配置：原生 Config schema、默认策略与路由精简', async () => {
+  assert.equal(ARCHIVE_MANAGER_SETTINGS_NAMESPACE, 'ui-workspace-archive-manager')
+  assert.equal(DEFAULT_ENTRY_LOCATION, 'settings')
+  assert.equal(DEFAULT_FAVORITE_STAR_MODE, 'all')
+  assert.deepEqual(ENTRY_LOCATIONS, ['both', 'sidebar', 'settings'])
+
+  // 1. 纯归一化函数校验
+  assert.equal(normalizeEntryLocation('both'), 'both')
+  assert.equal(normalizeEntryLocation('sidebar'), 'sidebar')
+  assert.equal(normalizeEntryLocation('settings'), 'settings')
+  assert.equal(normalizeEntryLocation('none'), 'settings')
+  assert.equal(normalizeEntryLocation(undefined), 'settings')
+  assert.deepEqual(
+    normalizeArchiveManagerSettings({ entryLocation: 'sidebar', sidebarFavoriteStar: 'favorites' }),
+    { entryLocation: 'sidebar', sidebarFavoriteStar: 'favorites' },
+  )
+
+  // 2. 宿主 Config schema 校验（volatile + 默认值 + 非法枚举拒绝）
+  assert.ok(HostConfig, 'src/index.ts 必须导出运行时 Config schema')
+  assert.equal(HostConfig.dict.entryLocation.meta.volatile, true, 'entryLocation 必须声明为 volatile')
+  assert.equal(HostConfig.dict.sidebarFavoriteStar.meta.volatile, true, 'sidebarFavoriteStar 必须声明为 volatile')
+
+  const defaults = resolveConfig({ Config: HostConfig }, {})
+  assert.equal(defaults.entryLocation.get(), 'settings', '默认 entryLocation 为 settings')
+  assert.equal(defaults.sidebarFavoriteStar.get(), 'all', '默认 sidebarFavoriteStar 为 all')
+
+  for (const loc of ['both', 'sidebar', 'settings']) {
+    const resolved = resolveConfig({ Config: HostConfig }, { entryLocation: loc })
+    assert.equal(resolved.entryLocation.get(), loc)
+  }
+  assert.throws(
+    () => resolveConfig({ Config: HostConfig }, { entryLocation: 'none' }),
+    '非法 entryLocation 必须被宿主 schema 拒绝',
+  )
+
+  // 3. 宿主 apply：不再注册旧设置 HTTP 路由，仅保留 open-in-explorer，并注册 settings auto:false
+  const temporary = await mkdtemp(join(tmpdir(), 'dsh-archive-native-settings-'))
   const previousDshHome = process.env.DSH_HOME
   process.env.DSH_HOME = temporary
-
   try {
-    // 1. 默认值与设置方法测试
-    assert.equal(await getEntryLocation(), 'settings', '默认 entryLocation 为 settings')
-    assert.equal(await getSidebarEntry(), false, '默认 sidebarEntry 为 false')
-
-    // 切换到 both
-    assert.equal(await setEntryLocation('both'), 'both')
-    assert.equal(await getEntryLocation(), 'both')
-    assert.equal(await getSidebarEntry(), true, 'both 时 sidebarEntry 为 true')
-
-    // 切换到 sidebar
-    assert.equal(await setEntryLocation('sidebar'), 'sidebar')
-    assert.equal(await getEntryLocation(), 'sidebar')
-    assert.equal(await getSidebarEntry(), true, 'sidebar 时 sidebarEntry 为 true')
-
-    // 切换到 settings
-    assert.equal(await setEntryLocation('settings'), 'settings')
-    assert.equal(await getEntryLocation(), 'settings')
-    assert.equal(await getSidebarEntry(), false, 'settings 时 sidebarEntry 为 false')
-
-    // 兼容旧接口 setSidebarEntry
-    const enabled = await setSidebarEntry(true)
-    assert.equal(enabled, true, 'setSidebarEntry(true) 返回 true')
-    assert.equal(await getEntryLocation(), 'both', 'setSidebarEntry(true) 映射为 both')
-    assert.equal(await getSidebarEntry(), true)
-
-    const disabled = await setSidebarEntry(false)
-    assert.equal(disabled, false, 'setSidebarEntry(false) 返回 false')
-    assert.equal(await getEntryLocation(), 'settings', 'setSidebarEntry(false) 映射为 settings')
-    assert.equal(await getSidebarEntry(), false)
-
-    // 非法值校验
-    await assert.rejects(
-      async () => setEntryLocation('none'),
-      (err) => err instanceof TypeError,
-      '非法 location 拒绝写入',
-    )
-    await assert.rejects(
-      async () => setSidebarEntry('true'),
-      (err) => err instanceof TypeError,
-      '非布尔值拒绝写入',
-    )
-
-    // 2. HTTP 路由测试
     const exactRoutes = new Map()
-    const serverCtx = {
-      logger: { warn() {}, info() {} },
-      get(name) { return this[name] },
-      webServer: {
-        register(val) {
-          if (val.kind === 'exact') exactRoutes.set(val.path, val)
-          return () => { exactRoutes.delete(val.path) }
-        },
+    const configureCalls = []
+    const ctx = new Context()
+    ctx.provide('webServer', {
+      register(val) {
+        if (val.kind === 'exact') exactRoutes.set(val.path, val)
+        return () => { exactRoutes.delete(val.path) }
       },
-      workspaceRegistry: { list: () => [] },
-      sessionProjectionCache: {
-        requireTable: () => ({
-          get: () => undefined,
-          put: async () => {},
-          delete: async () => {},
-          entries: () => [].entries(),
-        }),
-      },
-      sessionPersistence: {},
-      typert: { register() { return () => {} } },
-    }
-
-    const dispose = await applyPlugin(serverCtx)
-    assert.ok(exactRoutes.has('/api/michengai/dsh-archive-manager/sidebar-entry'), 'sidebar-entry 路由必须成功注册')
-
-    const server = createServer((req, res) => {
-      const url = new URL(req.url, 'http://127.0.0.1')
-      if (exactRoutes.has(url.pathname)) {
-        return exactRoutes.get(url.pathname).handler(req, res)
-      }
-      res.writeHead(404)
-      res.end()
     })
-    const port = await listenOnFetchablePort(server)
-    const baseUrl = `http://127.0.0.1:${port}/api/michengai/dsh-archive-manager/sidebar-entry`
-    const headers = { 'content-type': 'application/json', 'x-michengai-archive-settings': '1' }
+    ctx.provide('workspaceRegistry', { list: () => [] })
+    ctx.provide('sessionProjectionCache', {
+      requireTable: () => ({
+        get: () => undefined,
+        put: async () => {},
+        delete: async () => {},
+        entries: () => [].entries(),
+      }),
+    })
+    ctx.provide('sessionPersistence', {})
+    ctx.provide('typert', { register() { return () => {} } })
+    ctx.provide('settings', {
+      configure(policy, owner) {
+        configureCalls.push({ policy, owner })
+        return () => {}
+      },
+    })
 
-    try {
-      // 跨站或无守卫头被拒绝（403）
-      const untrustedRes = await fetch(baseUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'text/plain' },
-        body: JSON.stringify({ enabled: true }),
-      })
-      assert.equal(untrustedRes.status, 403, '缺少同源守卫头时 POST 返回 403')
-      // GET 初始状态（false）
-      const getRes = await fetch(baseUrl)
-      assert.equal(getRes.status, 200)
-      const getData = await getRes.json()
-      assert.equal(getData.ok, true)
-      assert.equal(getData.enabled, false, 'HTTP GET 默认 enabled 为 false')
-      assert.equal(getData.location, 'settings', 'HTTP GET 默认 location 为 settings')
-
-      // POST location 更新为 both
-      const postLocRes = await fetch(baseUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ location: 'both' }),
-      })
-      assert.equal(postLocRes.status, 200)
-      const postLocData = await postLocRes.json()
-      assert.equal(postLocData.ok, true)
-      assert.equal(postLocData.location, 'both')
-      assert.equal(postLocData.enabled, true)
-
-      // POST 更新开启（兼容旧版 enabled 字段）
-      const postRes = await fetch(baseUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ enabled: true }),
-      })
-      assert.equal(postRes.status, 200)
-      const postData = await postRes.json()
-      assert.equal(postData.ok, true)
-      assert.equal(postData.enabled, true)
-
-      // GET 验证更新已生效
-      const getRes2 = await fetch(baseUrl)
-      const getData2 = await getRes2.json()
-      assert.equal(getData2.ok, true)
-      assert.equal(getData2.enabled, true)
-
-      // POST 非法参数校验
-      const postInvalid = await fetch(baseUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ enabled: 'yes' }),
-      })
-      assert.equal(postInvalid.status, 400)
-
-      // HEAD 请求
-      const headRes = await fetch(baseUrl, { method: 'HEAD' })
-      assert.equal(headRes.status, 200)
-
-      // 不支持的 HTTP 方法返回 405
-      const putRes = await fetch(baseUrl, { method: 'PUT', headers })
-      assert.equal(putRes.status, 405)
-    } finally {
-      await dispose()
-      server.close()
-    }
-
-    // 3. 跨重启持久化检查
-    assert.equal(await getSidebarEntry(), true, '跨重启后正确读回已保存的 sidebarEntry=true')
+    const fiber = ctx.plugin({ Config: HostConfig, apply: applyPlugin })
+    await fiber
+    assert.equal(exactRoutes.has('/api/michengai/dsh-archive-manager/sidebar-entry'), false, '不再注册旧 sidebar-entry HTTP 路由')
+    assert.equal(exactRoutes.has('/api/michengai/dsh-archive-manager/sidebar-favorite-star'), false, '不再注册旧 sidebar-favorite-star HTTP 路由')
+    assert.equal(exactRoutes.has(OPEN_IN_EXPLORER_ENDPOINT), true, '继续保留 open-in-explorer HTTP 路由')
+    assert.equal(configureCalls.length, 1, '必须向 settings 服务声明页面策略')
+    assert.deepEqual(configureCalls[0].policy, { auto: false }, '必须设置 auto: false 关闭重复自动生成页面')
+    assert.equal(configureCalls[0].owner, fiber.ctx.fiber, '策略归属插件自身 fiber')
+    await fiber.dispose()
   } finally {
     if (previousDshHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousDshHome
@@ -170,7 +102,70 @@ test('入口位置配置（三合一）：设置方法、持久化与 HTTP API',
   }
 })
 
-test('客户端侧边栏入口与 bundle.config 开关槽位生命周期', async () => {
+function createMockConfigForm(initial = { entryLocation: 'settings', sidebarFavoriteStar: 'all' }, options = {}) {
+  let snapshot = {
+    status: options.status ?? 'ready',
+    value: options.status === 'unavailable' || options.status === 'loading' ? undefined : { ...initial },
+    base: undefined,
+    user: {},
+    revision: 0,
+    writable: options.writable ?? true,
+  }
+  const listeners = new Set()
+  const setCalls = []
+  const emit = () => {
+    for (const fn of [...listeners]) fn()
+  }
+  const form = {
+    getSnapshot: () => snapshot,
+    subscribe(fn) {
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
+    },
+    async set(field, value) {
+      setCalls.push({ field, value })
+      if (typeof options.onSet === 'function') {
+        const res = await options.onSet(field, value, snapshot)
+        if (res === false) return false
+      }
+      snapshot = {
+        ...snapshot,
+        status: 'ready',
+        value: { ...(snapshot.value ?? { entryLocation: 'settings', sidebarFavoriteStar: 'all' }), [field]: value },
+        revision: (snapshot.revision ?? 0) + 1,
+      }
+      emit()
+      return true
+    },
+    async unset(field) {
+      const defaults = { entryLocation: 'settings', sidebarFavoriteStar: 'all' }
+      return form.set(field, defaults[field])
+    },
+    async mutate(ops) {
+      for (const op of ops) {
+        if (op.op === 'set' && op.path.length === 1) {
+          const ok = await form.set(op.path[0], op.value)
+          if (!ok) return false
+        }
+      }
+      return true
+    },
+    pushHostUpdate(next) {
+      snapshot = { ...snapshot, ...next }
+      emit()
+    },
+    setCalls,
+  }
+  const forms = {
+    get(ns) {
+      if (ns !== 'ui-workspace-archive-manager') throw new Error(`unexpected namespace: ${ns}`)
+      return form
+    },
+  }
+  return { form, forms }
+}
+
+test('客户端侧边栏入口与 bundle.config 原生 ConfigForm 生命周期', async () => {
   let definition
   new Function('window', await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'))({
     __ModuleLoader__: { load(value) { definition = value } },
@@ -201,9 +196,14 @@ test('客户端侧边栏入口与 bundle.config 开关槽位生命周期', async
 
   let sidebarPanellistDisposer = () => {}
   let mainDisposer = () => {}
+  const { form, forms } = createMockConfigForm({ entryLocation: 'settings', sidebarFavoriteStar: 'all' })
   const mockCtx = {
     locale: {
       bind: () => (key) => key,
+    },
+    get(name) {
+      if (name === 'configForms') return forms
+      return undefined
     },
     slots: {
       inject(name, fn) {
@@ -230,26 +230,13 @@ test('客户端侧边栏入口与 bundle.config 开关槽位生命周期', async
           },
         })
       }
+      if (deps.includes('configForms')) {
+        return fn({ configForms: forms })
+      }
     },
   }
 
-  let clientSidebar = false
-  let clientLocation = 'settings'
   const controller = setupSidebarEntry(mockCtx, {
-    callApi: async (path, options) => {
-      if (path === '/sidebar-entry') {
-        if (options?.method === 'POST') {
-          const body = JSON.parse(options.body)
-          assert.equal(typeof body.location, 'string', '客户端 POST 必须显式携带 location 字段（拒绝旧协议回退）')
-          assert.ok(['both', 'sidebar', 'settings'].includes(body.location), 'POST location 必须是合法枚举')
-          clientLocation = body.location
-          clientSidebar = body.location !== 'settings'
-          return { ok: true, location: clientLocation, enabled: clientSidebar }
-        }
-        return { ok: true, location: clientLocation, enabled: clientSidebar }
-      }
-      throw new Error('unexpected path: ' + path)
-    },
     renderPanel: () => 'panel-element',
     injectProps: () => ({
       archiveSessions: () => {},
@@ -259,11 +246,9 @@ test('客户端侧边栏入口与 bundle.config 开关槽位生命周期', async
     ns: 'dsh-archive-manager',
   })
 
-  // 默认关闭且尚未 inject 槽位时
   assert.equal(controller.isEnabled(), false)
   assert.equal(controller.isSupported(), false)
 
-  // 触发 sidebar.panellist 与 main 槽位可用
   assert.ok(slotInjections.has('sidebar.panellist'), '必须监听 sidebar.panellist 槽位')
   assert.ok(slotInjections.has('main'), '必须监听 main 槽位')
   slotInjections.get('sidebar.panellist')()
@@ -272,23 +257,21 @@ test('客户端侧边栏入口与 bundle.config 开关槽位生命周期', async
   assert.equal(slotRegistrations.has('sidebar.panellist'), false, '默认关闭时不注册侧栏图标')
   assert.equal(slotRegistrations.has('main'), false, '默认关闭时不注册主工作区面板')
 
-  // 触发 plugins.bundle.config 槽位
   assert.ok(slotInjections.has('plugins.bundle.config'), '必须监听 plugins.bundle.config 槽位')
   slotInjections.get('plugins.bundle.config')()
   assert.ok(slotRegistrations.has('plugins.bundle.config'), '注册 plugins.bundle.config 槽位')
   assert.equal(slotRegistrations.get('plugins.bundle.config').meta.key, '@michengai/dsh-archive-manager')
 
-  // 1. 开启侧边栏入口
+  // 1. 开启侧边栏入口 -> 写入原生 ConfigForm
   await controller.setEnabled(true)
   assert.equal(controller.isEnabled(), true)
   assert.equal(controller.getLocation(), 'both')
   assert.equal(controller.isSettingsSectionEnabled(), true)
-  assert.equal(clientLocation, 'both', '服务端实际落盘为 both')
-  assert.equal(clientSidebar, true, '服务端状态 enabled=true')
+  assert.deepEqual(form.setCalls.at(-1), { field: 'entryLocation', value: 'both' })
+  assert.equal(form.getSnapshot().value.entryLocation, 'both')
   assert.ok(slotRegistrations.has('main'), '开启后注册 main 槽位')
   assert.equal(slotRegistrations.get('main').meta.key, 'archived-sessions')
-  
-  // 验证 main 槽位 inject 注入了完整 props
+
   const mainMeta = slotRegistrations.get('main').meta
   assert.equal(typeof mainMeta.inject, 'function', 'main 必须包含 inject 函数')
   const injected = mainMeta.inject()
@@ -305,50 +288,44 @@ test('客户端侧边栏入口与 bundle.config 开关槽位生命周期', async
   assert.equal(controller.getLocation(), 'sidebar')
   assert.equal(controller.isEnabled(), true, '仅侧边栏模式下侧栏处于开启状态')
   assert.equal(controller.isSettingsSectionEnabled(), false, '仅侧边栏模式下设置菜单不显示')
-  assert.equal(clientLocation, 'sidebar', '服务端实际落盘为 sidebar')
-  assert.equal(clientSidebar, true, '服务端状态 enabled=true')
+  assert.equal(form.getSnapshot().value.entryLocation, 'sidebar')
   assert.ok(slotRegistrations.has('sidebar.panellist'), '保留侧边栏图标')
 
-  // 1.2 切换为仅设置 (settings)
+  // 1.2 切换为仅设置 (settings) 并验证关闭正在查看的面板时切回 null
+  selectedPanel = 'archived-sessions'
   await controller.setLocation('settings')
   assert.equal(controller.getLocation(), 'settings')
   assert.equal(controller.isEnabled(), false, '仅设置模式下侧栏关闭')
   assert.equal(controller.isSettingsSectionEnabled(), true, '仅设置模式下设置菜单显示')
-  assert.equal(clientLocation, 'settings', '服务端实际落盘为 settings')
-  assert.equal(clientSidebar, false, '服务端状态 enabled=false')
-  assert.equal(slotRegistrations.has('sidebar.panellist'), false, '仅设置模式下注销侧栏图标')
-
-  // 2. 关闭侧边栏入口，验证槽位清理以及安全切回 layout.selectPanel(null)
-  selectedPanel = 'archived-sessions'
-  await controller.setEnabled(false)
-  assert.equal(controller.isEnabled(), false)
-  assert.equal(clientLocation, 'settings', '服务端实际落盘为 settings')
-  assert.equal(clientSidebar, false, '服务端状态 enabled=false')
   assert.equal(slotRegistrations.has('main'), false, '关闭后注销 main 槽位')
   assert.equal(slotRegistrations.has('sidebar.panellist'), false, '关闭后注销 sidebar.panellist 槽位')
-  assert.equal(selectedPanel, null, '关闭正在查看的面板时安全切回 null（杜绝悬空白屏）')
+  assert.equal(selectedPanel, null, '关闭正在查看的面板时安全切回 null')
 
-  // 3. 测试槽位撤销与重建生命周期（针对 P2-3 防回归）
-  await controller.setEnabled(true)
+  // 2. 宿主外部更新通知 -> 无需重载热更新入口
+  form.pushHostUpdate({
+    status: 'ready',
+    value: { entryLocation: 'both', sidebarFavoriteStar: 'favorites' },
+    revision: 9,
+  })
+  assert.equal(controller.getLocation(), 'both', '订阅到宿主更新后自动同步 entryLocation')
+  assert.equal(controller.getSidebarFavoriteStarMode(), 'favorites', '订阅到宿主更新后自动同步 star mode')
   assert.equal(slotRegistrations.has('sidebar.panellist'), true)
   assert.equal(slotRegistrations.has('main'), true)
 
-  // 模拟宿主声明撤销（如插件热重载或切环境）：执行 inject 返回的 cleanup 函数
+  // 3. 槽位撤销与重建生命周期
   sidebarPanellistDisposer()
   mainDisposer()
-  assert.equal(slotRegistrations.has('sidebar.panellist'), false, '宿主声明撤销后图标注销')
-  assert.equal(slotRegistrations.has('main'), false, '宿主声明撤销后面板注销')
-
-  // 模拟宿主重新声明槽位：重新触发 inject
+  assert.equal(slotRegistrations.has('sidebar.panellist'), false)
+  assert.equal(slotRegistrations.has('main'), false)
   slotInjections.get('sidebar.panellist')()
   slotInjections.get('main')()
-  assert.equal(slotRegistrations.has('sidebar.panellist'), true, '宿主重新声明后图标必须自动恢复（杜绝入口永久消失）')
-  assert.equal(slotRegistrations.has('main'), true, '宿主重新声明后面板必须自动恢复')
+  assert.equal(slotRegistrations.has('sidebar.panellist'), true)
+  assert.equal(slotRegistrations.has('main'), true)
 
   controller.destroy()
 })
 
-test('客户端 setLocation 保存失败时的乐观回退', async () => {
+test('客户端 setLocation 传输异常或宿主拒写（返回 false）时均回滚', async () => {
   let definition
   new Function('window', await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'))({
     __ModuleLoader__: { load(value) { definition = value } },
@@ -360,25 +337,87 @@ test('客户端 setLocation 保存失败时的乐观回退', async () => {
   })
   const { setupSidebarEntry } = client.__test
 
-  const isolatedCtx = {
+  // 1. 传输异常抛错 -> 回滚
+  const throwingMock = createMockConfigForm({ entryLocation: 'settings', sidebarFavoriteStar: 'all' }, {
+    onSet: async () => { throw new Error('Network error') },
+  })
+  const throwingCtx = {
     locale: { bind: () => (key) => key },
+    get: (name) => name === 'configForms' ? throwingMock.forms : undefined,
     slots: { inject() {}, register() { return () => {} } },
   }
+  const throwingCtrl = setupSidebarEntry(throwingCtx, { renderPanel: () => null, ns: 'dsh-archive-manager' })
+  assert.equal(throwingCtrl.getLocation(), 'settings')
+  await assert.rejects(() => throwingCtrl.setLocation('sidebar'), /Network error/)
+  assert.equal(throwingCtrl.getLocation(), 'settings', '传输异常后回滚原状态')
+  throwingCtrl.destroy()
 
-  const failingController = setupSidebarEntry(isolatedCtx, {
-    callApi: async () => { throw new Error('Network error') },
-    renderPanel: () => null,
-    ns: 'dsh-archive-manager',
+  // 2. 宿主拒写（form.set 返回 false）-> 必须视为失败并回滚
+  const refusedMock = createMockConfigForm({ entryLocation: 'settings', sidebarFavoriteStar: 'all' }, {
+    onSet: async () => false,
   })
-  assert.equal(failingController.getLocation(), 'settings')
-  await assert.rejects(async () => {
-    await failingController.setLocation('sidebar')
-  }, /Network error/, '保存失败抛出异常')
-  assert.equal(failingController.getLocation(), 'settings', '网络失败后回滚原状态')
-  failingController.destroy()
+  const refusedCtx = {
+    locale: { bind: () => (key) => key },
+    get: (name) => name === 'configForms' ? refusedMock.forms : undefined,
+    slots: { inject() {}, register() { return () => {} } },
+  }
+  const refusedCtrl = setupSidebarEntry(refusedCtx, { renderPanel: () => null, ns: 'dsh-archive-manager' })
+  await assert.rejects(() => refusedCtrl.setLocation('both'), /rejected|refused|read-only|保存|失败/i)
+  assert.equal(refusedCtrl.getLocation(), 'settings', '宿主返回 false 拒写后回滚原状态')
+  refusedCtrl.destroy()
+
+  // 3. 只读状态（writable: false）禁止写入
+  const readonlyMock = createMockConfigForm({ entryLocation: 'settings', sidebarFavoriteStar: 'all' }, { writable: false })
+  const readonlyCtx = {
+    locale: { bind: () => (key) => key },
+    get: (name) => name === 'configForms' ? readonlyMock.forms : undefined,
+    slots: { inject() {}, register() { return () => {} } },
+  }
+  const readonlyCtrl = setupSidebarEntry(readonlyCtx, { renderPanel: () => null, ns: 'dsh-archive-manager' })
+  await assert.rejects(() => readonlyCtrl.setLocation('sidebar'))
+  await assert.rejects(() => readonlyCtrl.setSidebarFavoriteStarMode('none'))
+  assert.equal(readonlyMock.form.setCalls.length, 0, '不可写时不得发起写入')
+  assert.equal(readonlyCtrl.getLocation(), 'settings')
+  assert.equal(readonlyCtrl.getSidebarFavoriteStarMode(), 'all')
+  readonlyCtrl.destroy()
+
+  // 4. 收藏星标保存失败（返回 false）同样回滚
+  const starRefusedMock = createMockConfigForm({ entryLocation: 'settings', sidebarFavoriteStar: 'all' }, {
+    onSet: async () => false,
+  })
+  const starRefusedCtx = {
+    locale: { bind: () => (key) => key },
+    get: (name) => name === 'configForms' ? starRefusedMock.forms : undefined,
+    slots: { inject() {}, register() { return () => {} } },
+  }
+  const starRefusedCtrl = setupSidebarEntry(starRefusedCtx, { renderPanel: () => null, ns: 'dsh-archive-manager' })
+  await assert.rejects(() => starRefusedCtrl.setSidebarFavoriteStarMode('none'))
+  assert.equal(starRefusedCtrl.getSidebarFavoriteStarMode(), 'all', '星标拒写后回滚为 all')
+  starRefusedCtrl.destroy()
+
+  // 5. configForms 延迟挂载与卸载恢复（HMR 场景）
+  const lateMock = createMockConfigForm({ entryLocation: 'sidebar', sidebarFavoriteStar: 'favorites' })
+  let lateInjectCallback = null
+  const lateCtx = {
+    locale: { bind: () => (key) => key },
+    get: () => undefined,
+    inject(deps, fn) {
+      if (deps.includes('configForms')) lateInjectCallback = fn
+    },
+    slots: { inject() {}, register() { return () => {} } },
+  }
+  const lateCtrl = setupSidebarEntry(lateCtx, { renderPanel: () => null, ns: 'dsh-archive-manager' })
+  assert.equal(lateCtrl.getLocation(), 'settings')
+  assert.equal(lateCtrl.getSidebarFavoriteStarMode(), 'all')
+  const detachLate = lateInjectCallback({ configForms: lateMock.forms })
+  assert.equal(lateCtrl.getLocation(), 'sidebar', '延迟注入 configForms 后自动同步 entryLocation')
+  assert.equal(lateCtrl.getSidebarFavoriteStarMode(), 'favorites', '延迟注入 configForms 后自动同步 star mode')
+  detachLate()
+  await assert.rejects(() => lateCtrl.setLocation('both'), 'configForms 卸载后写操作必须拒绝')
+  lateCtrl.destroy()
 })
 
-test('ArchiveBundleConfigCard: 存在 errorMessage 时渲染错误警示信息', async () => {
+test('ArchiveBundleConfigCard: 错误提示与不可写禁用状态', async () => {
   let definition
   new Function('window', await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'))({
     __ModuleLoader__: { load(value) { definition = value } },
@@ -391,7 +430,6 @@ test('ArchiveBundleConfigCard: 存在 errorMessage 时渲染错误警示信息',
   const { ArchiveBundleConfigCard } = client.__test
   assert.equal(typeof ArchiveBundleConfigCard, 'function')
 
-  // 无错误时不渲染
   const okEl = ArchiveBundleConfigCard({
     t: (key) => key,
     location: 'both',
@@ -399,27 +437,32 @@ test('ArchiveBundleConfigCard: 存在 errorMessage 时渲染错误警示信息',
   const okBox = okEl.props.children[0].props.children[0]
   assert.equal(okBox.props.children[2], null, '无错误时不渲染 error')
 
-  // 有错误时渲染红字警示
   const errEl = ArchiveBundleConfigCard({
     t: (key) => key,
     location: 'both',
     errorMessage: '保存失败测试',
+    favoriteStarErrorMessage: '星标保存失败测试',
+    onSidebarFavoriteStarModeChange: () => {},
   })
   const errBox = errEl.props.children[0].props.children[0]
   const errorSpan = errBox.props.children[2]
   assert.ok(errorSpan, '有错误时渲染错误节点')
   assert.equal(errorSpan.props.className, 'dsham_bundle_error')
   assert.equal(errorSpan.props.children, '保存失败测试')
+
+  const starBox = errEl.props.children[1].props.children[0]
+  const starErrSpan = starBox.props.children[2]
+  assert.ok(starErrSpan, '星标保存失败时渲染错误节点')
+  assert.equal(starErrSpan.props.className, 'dsham_bundle_error')
+  assert.equal(starErrSpan.props.children, '星标保存失败测试')
 })
 
 test('ArchiveBundleConfigCardWrapper 错误提示接线与 CSS Token 规范性（N1 & N2）', async () => {
   const sidebarEntryJs = await readFile(new URL('../lib/sidebar-entry.js', import.meta.url), 'utf8')
 
-  // 1. 守住 N1: CSS Token 规范性（必须使用宿主官方 state-error-primary）
   assert.match(sidebarEntryJs, /\.dsham_bundle_error\{[^}]*color:var\(--dsw-alias-state-error-primary/, '必须使用官方 state-error-primary token')
   assert.doesNotMatch(sidebarEntryJs, /dsw-alias-status-danger/, '绝不能使用不存在的 status-danger token')
 
-  // 2. 守住 N2: 失败接线（验证未压缩模块 catch 块切实调用了 setSaveError 且以 entry.location.saveFailed 作为参数，杜绝短路）
   const catchBlockMatch = sidebarEntryJs.match(/props\.setLocation\(next\)\.catch\(\(err\)\s*=>\s*\{([\s\S]*?)\}\)\.finally/)
   assert.ok(catchBlockMatch, '必须包含 setLocation.catch 错误拦截块')
   const catchBody = catchBlockMatch[1]

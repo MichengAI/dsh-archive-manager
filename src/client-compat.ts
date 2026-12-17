@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
 import type { StoredEntry } from "@deepseek-ai/dsh-client-ui-slots";
+import type { ConfigForms } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { ArchiveProps, ClientList, ClientWorkspace, Observable, SearchPage, WorkspaceSnapshot, DeletedWorkspaceDiagnosis, CleanDeletedWorkspacesTarget, CleanDeletedWorkspacesResult, ArchivedWorkspacesState, ReattachableWorkspacesDiagnosis, RestoreWorkspaceHistoryResult } from "./client-types.js";
 import type { ArchiveState } from "./contracts.js";
 import type { NavigationSource, SessionNavigationSource } from "./archive-experience.js";
@@ -93,6 +94,7 @@ interface Services {
   "uiWorkspace": UiWorkspace;
   "layout": { selectPanel(panel: null): void; beginNavigation?(): void };
   "contextMenus": ContextMenusService;
+  "configForms": ConfigForms;
 }
 /** 仅描述实际消费的客户端能力，隔离旧宿主缺失的公开声明。 */
 export interface ClientContext {
@@ -103,6 +105,7 @@ export interface ClientContext {
   locale: { register(namespace: string, dictionaries: Record<string, Record<string, string>>): () => void; bind(namespace: string): ArchiveProps["t"] };
   get<K extends keyof Services>(name: K): Services[K] | undefined;
   inject?(dependencies: ["uiWorkspace"], effect: (ready: { uiWorkspace?: UiWorkspace }) => () => void): unknown;
+  inject?(dependencies: ["configForms"], effect: (ready: { configForms?: ConfigForms }) => (() => void) | void): unknown;
   slots: {
     inject(target: string, effect: () => (() => void) | void): () => void;
     entries(source: string): readonly StoredEntry[];

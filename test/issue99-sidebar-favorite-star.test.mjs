@@ -1,139 +1,38 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
-import { createServer } from 'node:http'
 import test from 'node:test'
-import { getSidebarFavoriteStar, setSidebarFavoriteStar, getSidebarEntry, setSidebarEntry } from '../src/plugin-settings.ts'
-import { apply as applyPlugin } from '../src/index.ts'
-import { listenOnFetchablePort } from './helpers/safe-listen.mjs'
+import { resolveConfig } from '@deepseek-ai/cordis'
+import {
+  DEFAULT_FAVORITE_STAR_MODE,
+  FAVORITE_STAR_MODES,
+  normalizeFavoriteStarMode,
+} from '../src/plugin-settings.ts'
+import { Config as HostConfig } from '../src/index.ts'
 
-test('Issue 99: 侧栏收藏星标配置项、持久化与 HTTP API', async () => {
-  const temporary = await mkdtemp(join(tmpdir(), 'dsh-archive-star-test-'))
-  const previousDshHome = process.env.DSH_HOME
-  process.env.DSH_HOME = temporary
+test('Issue 99: 侧栏收藏星标原生 Config schema 与布尔值兼容归一', () => {
+  assert.equal(DEFAULT_FAVORITE_STAR_MODE, 'all')
+  assert.deepEqual(FAVORITE_STAR_MODES, ['all', 'favorites', 'none'])
 
-  try {
-    // 1. 默认值与设置方法测试：默认开启（true）
-    assert.equal(await getSidebarFavoriteStar(), true, 'sidebarFavoriteStar 默认开启（true）')
+  const defaults = resolveConfig({ Config: HostConfig }, {})
+  assert.equal(defaults.sidebarFavoriteStar.get(), 'all', 'sidebarFavoriteStar 默认模式为 all')
 
-    const disabled = await setSidebarFavoriteStar(false)
-    assert.equal(disabled, false, 'setSidebarFavoriteStar(false) 返回 false')
-    assert.equal(await getSidebarFavoriteStar(), false, 'getSidebarFavoriteStar() 返回已更新的 false')
-
-    const enabled = await setSidebarFavoriteStar(true)
-    assert.equal(enabled, true, 'setSidebarFavoriteStar(true) 返回 true')
-    assert.equal(await getSidebarFavoriteStar(), true, 'getSidebarFavoriteStar() 返回已更新的 true')
-
-    // 非布尔值校验
-    await assert.rejects(
-      async () => setSidebarFavoriteStar('true'),
-      (err) => err instanceof TypeError,
-      '非布尔值拒绝写入',
-    )
-
-    // 2. HTTP 路由测试
-    const exactRoutes = new Map()
-    const serverCtx = {
-      logger: { warn() {}, info() {} },
-      get(name) { return this[name] },
-      webServer: {
-        register(val) {
-          if (val.kind === 'exact') exactRoutes.set(val.path, val)
-          return () => { exactRoutes.delete(val.path) }
-        },
-      },
-      workspaceRegistry: { list: () => [] },
-      sessionProjectionCache: {
-        requireTable: () => ({
-          get: () => undefined,
-          put: async () => {},
-          delete: async () => {},
-          entries: () => [].entries(),
-        }),
-      },
-      sessionPersistence: {},
-      typert: { register() { return () => {} } },
-    }
-
-    const dispose = await applyPlugin(serverCtx)
-    assert.ok(exactRoutes.has('/api/michengai/dsh-archive-manager/sidebar-favorite-star'), 'sidebar-favorite-star 路由必须成功注册')
-
-    const server = createServer((req, res) => {
-      const url = new URL(req.url, 'http://127.0.0.1')
-      if (exactRoutes.has(url.pathname)) {
-        return exactRoutes.get(url.pathname).handler(req, res)
-      }
-      res.writeHead(404)
-      res.end()
-    })
-    const port = await listenOnFetchablePort(server)
-    const baseUrl = `http://127.0.0.1:${port}/api/michengai/dsh-archive-manager/sidebar-favorite-star`
-    const headers = { 'content-type': 'application/json', 'x-michengai-archive-settings': '1' }
-
-    try {
-      // 跨站或无守卫头被拒绝（403）
-      const untrustedRes = await fetch(baseUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'text/plain' },
-        body: JSON.stringify({ enabled: false }),
-      })
-      assert.equal(untrustedRes.status, 403, '缺少同源守卫头时 POST 返回 403')
-
-      // GET 状态
-      const getRes = await fetch(baseUrl)
-      assert.equal(getRes.status, 200)
-      const getData = await getRes.json()
-      assert.equal(getData.ok, true)
-      assert.equal(getData.enabled, true, 'HTTP GET enabled 当前应为 true')
-
-      // POST 更新关闭
-      const postRes = await fetch(baseUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ enabled: false }),
-      })
-      assert.equal(postRes.status, 200)
-      const postData = await postRes.json()
-      assert.equal(postData.ok, true)
-      assert.equal(postData.enabled, false)
-
-      // GET 验证已更新为 false
-      const getRes2 = await fetch(baseUrl)
-      const getData2 = await getRes2.json()
-      assert.equal(getData2.ok, true)
-      assert.equal(getData2.enabled, false)
-
-      // POST 非法参数校验
-      const postInvalid = await fetch(baseUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ enabled: 'no' }),
-      })
-      assert.equal(postInvalid.status, 400)
-
-      // HEAD 请求
-      const headRes = await fetch(baseUrl, { method: 'HEAD' })
-      assert.equal(headRes.status, 200)
-
-      // 不支持的 HTTP 方法返回 405
-      const putRes = await fetch(baseUrl, { method: 'PUT', headers })
-      assert.equal(putRes.status, 405)
-    } finally {
-      await dispose()
-      server.close()
-    }
-
-    // 3. 跨重启持久化检查
-    assert.equal(await getSidebarFavoriteStar(), false, '跨重启后正确读回已保存的 sidebarFavoriteStar=false')
-  } finally {
-    if (previousDshHome === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previousDshHome
-    await rm(temporary, { recursive: true, force: true }).catch(() => {})
+  for (const mode of ['all', 'favorites', 'none']) {
+    const resolved = resolveConfig({ Config: HostConfig }, { sidebarFavoriteStar: mode })
+    assert.equal(resolved.sidebarFavoriteStar.get(), mode)
   }
+
+  assert.throws(
+    () => resolveConfig({ Config: HostConfig }, { sidebarFavoriteStar: true }),
+    '宿主 schema 只接受枚举字符串，拒绝布尔值',
+  )
+
+  // 纯归一化函数兼容历史布尔值
+  assert.equal(normalizeFavoriteStarMode(false), 'none')
+  assert.equal(normalizeFavoriteStarMode(true), 'all')
+  assert.equal(normalizeFavoriteStarMode('favorites'), 'favorites')
+  assert.equal(normalizeFavoriteStarMode('invalid'), 'all')
 })
 
-test('Issue 99: setupSidebarEntry 控制器支持 sidebarFavoriteStar 开关与事件通知', async () => {
+test('Issue 99: setupSidebarEntry 控制器支持通过 ConfigForm 切换 sidebarFavoriteStar 与事件通知', async () => {
   const { readFile } = await import('node:fs/promises')
   const React = (await import('react')).default
   let definition
@@ -160,32 +59,42 @@ test('Issue 99: setupSidebarEntry 控制器支持 sidebarFavoriteStar 开关与�
   const { setupSidebarEntry } = client.__test
   assert.equal(typeof setupSidebarEntry, 'function')
 
-  const slotRegistrations = new Map()
+  let snapshot = {
+    status: 'ready',
+    value: { entryLocation: 'settings', sidebarFavoriteStar: 'all' },
+    base: undefined,
+    user: {},
+    revision: 0,
+    writable: true,
+  }
+  const listeners = new Set()
+  const mockForm = {
+    getSnapshot: () => snapshot,
+    subscribe(fn) {
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
+    },
+    async set(field, value) {
+      snapshot = {
+        ...snapshot,
+        value: { ...snapshot.value, [field]: value },
+        revision: snapshot.revision + 1,
+      }
+      for (const fn of [...listeners]) fn()
+      return true
+    },
+  }
   const mockCtx = {
     locale: { bind: () => (key) => key },
+    get: (name) => name === 'configForms' ? { get: () => mockForm } : undefined,
     slots: {
       inject() { return () => {} },
-      register(meta, component) {
-        slotRegistrations.set(meta.name, { meta, component })
-        return () => slotRegistrations.delete(meta.name)
-      },
+      register() { return () => {} },
     },
   }
 
-  let serverStar = true
   const changes = []
   const controller = setupSidebarEntry(mockCtx, {
-    callApi: async (path, options) => {
-      if (path === '/sidebar-favorite-star') {
-        if (options?.method === 'POST') {
-          const body = JSON.parse(options.body)
-          serverStar = body.enabled
-          return { enabled: serverStar }
-        }
-        return { enabled: serverStar }
-      }
-      return { enabled: true }
-    },
     renderPanel: () => null,
     ns: 'dsh-archive-manager',
     onSidebarFavoriteStarChange: (val) => {
@@ -199,13 +108,13 @@ test('Issue 99: setupSidebarEntry 控制器支持 sidebarFavoriteStar 开关与�
   // 2. 切换为 false
   await controller.setSidebarFavoriteStar(false)
   assert.equal(controller.isSidebarFavoriteStarEnabled(), false)
-  assert.equal(serverStar, false)
+  assert.equal(snapshot.value.sidebarFavoriteStar, 'none')
   assert.deepEqual(changes, [false])
 
   // 3. 再次切换为 true
   await controller.setSidebarFavoriteStar(true)
   assert.equal(controller.isSidebarFavoriteStarEnabled(), true)
-  assert.equal(serverStar, true)
+  assert.equal(snapshot.value.sidebarFavoriteStar, 'all')
   assert.deepEqual(changes, [false, true])
 
   controller.destroy()

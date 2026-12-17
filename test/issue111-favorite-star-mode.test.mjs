@@ -1,147 +1,98 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createServer } from 'node:http'
 import test from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import { SettingsForms } from '@deepseek-ai/dsh-settings'
 import {
-  getSidebarFavoriteStar,
-  setSidebarFavoriteStar,
-  getSidebarFavoriteStarMode,
-  setSidebarFavoriteStarMode,
+  ARCHIVE_MANAGER_SETTINGS_NAMESPACE,
+  normalizeFavoriteStarMode,
 } from '../src/plugin-settings.ts'
-import { apply as applyPlugin } from '../src/index.ts'
-import { listenOnFetchablePort } from './helpers/safe-listen.mjs'
+import { apply as applyPlugin, Config as HostConfig } from '../src/index.ts'
 
-test('Issue 111: 侧栏收藏星标三档模式（all / favorites / none）配置与持久化', async () => {
+test('Issue 111: 侧栏收藏星标三档模式与真实 dsh-settings 集成（不读写旧 settings.json）', async () => {
+  assert.equal(normalizeFavoriteStarMode('all'), 'all')
+  assert.equal(normalizeFavoriteStarMode('favorites'), 'favorites')
+  assert.equal(normalizeFavoriteStarMode('none'), 'none')
+  assert.equal(normalizeFavoriteStarMode(false), 'none')
+  assert.equal(normalizeFavoriteStarMode(true), 'all')
+
+  // 准备一个假的旧 settings.json，验证方案 B 不读取、不删除也不写入它
   const temporary = await mkdtemp(join(tmpdir(), 'dsh-archive-star-mode-test-'))
   const previousDshHome = process.env.DSH_HOME
   process.env.DSH_HOME = temporary
+  const legacyDir = join(temporary, 'archive-manager')
+  const { mkdirSync } = await import('node:fs')
+  mkdirSync(legacyDir, { recursive: true })
+  const legacyPath = join(legacyDir, 'settings.json')
+  const legacyContent = JSON.stringify({ entryLocation: 'sidebar', sidebarFavoriteStar: 'none' })
+  await writeFile(legacyPath, legacyContent, 'utf8')
 
-  try {
-    // 1. 默认值为 "all"
-    assert.equal(await getSidebarFavoriteStarMode(), 'all', 'sidebarFavoriteStar 默认模式为 all')
-    assert.equal(await getSidebarFavoriteStar(), true, '默认向后兼容为 true')
-
-    // 2. 设置三档值测试
-    assert.equal(await setSidebarFavoriteStarMode('favorites'), 'favorites', '设置 favorites 成功')
-    assert.equal(await getSidebarFavoriteStarMode(), 'favorites', '获取已更新为 favorites')
-    assert.equal(await getSidebarFavoriteStar(), true, 'favorites 模式向后兼容为 true')
-
-    assert.equal(await setSidebarFavoriteStarMode('none'), 'none', '设置 none 成功')
-    assert.equal(await getSidebarFavoriteStarMode(), 'none', '获取已更新为 none')
-    assert.equal(await getSidebarFavoriteStar(), false, 'none 模式向后兼容为 false')
-
-    assert.equal(await setSidebarFavoriteStarMode('all'), 'all', '设置 all 成功')
-    assert.equal(await getSidebarFavoriteStarMode(), 'all', '获取已更新为 all')
-    assert.equal(await getSidebarFavoriteStar(), true, 'all 模式向后兼容为 true')
-
-    // 3. 布尔值向后兼容
-    assert.equal(await setSidebarFavoriteStar(false), false, '传入 false 兼容返回 false')
-    assert.equal(await getSidebarFavoriteStarMode(), 'none', '模式更新为 none')
-    assert.equal(await getSidebarFavoriteStar(), false, '获取已为 false')
-
-    assert.equal(await setSidebarFavoriteStar(true), true, '传入 true 兼容返回 true')
-    assert.equal(await getSidebarFavoriteStarMode(), 'all', '模式更新为 all')
-    assert.equal(await getSidebarFavoriteStar(), true, '获取已为 true')
-
-    // 4. 非法值拒绝
-    await assert.rejects(
-      async () => setSidebarFavoriteStarMode('invalid'),
-      (err) => err instanceof TypeError,
-      '非法模式字符串拒绝写入',
-    )
-  } finally {
-    if (previousDshHome === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previousDshHome
-    await rm(temporary, { recursive: true, force: true }).catch(() => {})
+  const ctx = new Context()
+  const entry = {
+    id: ARCHIVE_MANAGER_SETTINGS_NAMESPACE,
+    options: { id: ARCHIVE_MANAGER_SETTINGS_NAMESPACE, name: '@michengai/dsh-archive-manager', config: {} },
+    fiber: undefined,
   }
-})
-
-test('Issue 111: HTTP API 支持 mode（all / favorites / none）与布尔值兼容', async () => {
-  const temporary = await mkdtemp(join(tmpdir(), 'dsh-archive-star-http-test-'))
-  const previousDshHome = process.env.DSH_HOME
-  process.env.DSH_HOME = temporary
-
-  const exactRoutes = new Map()
-  const serverCtx = {
-    logger: { warn() {}, info() {} },
-    get(name) { return this[name] },
-    webServer: {
-      register(val) {
-        if (val.kind === 'exact') exactRoutes.set(val.path, val)
-        return () => { exactRoutes.delete(val.path) }
-      },
+  const editorMock = {
+    documentPath: join(temporary, 'cordis.patch.yml'),
+    configuration() {
+      return [{ entry, inherited: {}, override: entry.options.config, inserted: false }]
     },
-    workspaceRegistry: { list: () => [] },
-    sessionProjectionCache: {
-      requireTable: () => ({
-        get: () => undefined,
-        put: async () => {},
-        delete: async () => {},
-        entries: () => [].entries(),
-      }),
+    entries() {
+      return [entry]
     },
-    sessionPersistence: {},
-    typert: { register() { return () => {} } },
+    async edit(targetEntry, change) {
+      const next = change(targetEntry.options.config, {})
+      targetEntry.options.config = next
+      if (targetEntry.fiber) {
+        targetEntry.fiber.resolveConfig(next)
+        await targetEntry.fiber.update(next)
+      }
+    },
   }
-
-  const dispose = await applyPlugin(serverCtx)
-  const server = createServer((req, res) => {
-    const url = new URL(req.url, 'http://127.0.0.1')
-    if (exactRoutes.has(url.pathname)) {
-      return exactRoutes.get(url.pathname).handler(req, res)
-    }
-    res.writeHead(404)
-    res.end()
+  ctx.provide('configEditor', editorMock)
+  ctx.provide('profileContext', { home: temporary, name: 'test-profile' })
+  ctx.provide('loader', { await: async () => {} })
+  ctx.provide('webServer', { register: () => () => {} })
+  ctx.provide('workspaceRegistry', { list: () => [] })
+  ctx.provide('sessionProjectionCache', {
+    requireTable: () => ({ get: () => undefined, put: async () => {}, delete: async () => {}, entries: () => [].entries() }),
   })
-  const port = await listenOnFetchablePort(server)
-  const baseUrl = `http://127.0.0.1:${port}/api/michengai/dsh-archive-manager/sidebar-favorite-star`
-  const headers = { 'content-type': 'application/json', 'x-michengai-archive-settings': '1' }
+  ctx.provide('sessionPersistence', {})
+  ctx.provide('typert', { register: () => () => {} })
 
   try {
-    // 1. GET 初始返回 mode: 'all', enabled: true
-    const getRes = await fetch(baseUrl)
-    const getData = await getRes.json()
-    assert.equal(getData.ok, true)
-    assert.equal(getData.mode, 'all')
-    assert.equal(getData.enabled, true)
+    const settingsService = new SettingsForms(ctx)
+    const fiber = ctx.plugin({ Config: HostConfig, apply: applyPlugin }, entry.options.config)
+    entry.fiber = fiber.ctx.fiber
+    await fiber
 
-    // 2. POST 切换为 favorites
-    const postFav = await fetch(baseUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ mode: 'favorites' }),
-    })
-    const postFavData = await postFav.json()
-    assert.equal(postFavData.ok, true)
-    assert.equal(postFavData.mode, 'favorites')
-    assert.equal(postFavData.enabled, true)
+    const descriptors = settingsService.describe()
+    const desc = descriptors.find((row) => row.ns === ARCHIVE_MANAGER_SETTINGS_NAMESPACE)
+    assert.ok(desc, 'dsh-settings 必须投影出 ui-workspace-archive-manager 表单')
+    assert.equal(desc.autoGenerate, false, '已声明 auto: false')
+    assert.deepEqual(desc.value, { entryLocation: 'settings', sidebarFavoriteStar: 'all' }, '方案 B 使用原生默认值，不迁移旧 JSON')
 
-    // 3. POST 切换为 none
-    const postNone = await fetch(baseUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ mode: 'none' }),
-    })
-    const postNoneData = await postNone.json()
-    assert.equal(postNoneData.ok, true)
-    assert.equal(postNoneData.mode, 'none')
-    assert.equal(postNoneData.enabled, false)
+    await settingsService.mutate(ARCHIVE_MANAGER_SETTINGS_NAMESPACE, [
+      { op: 'set', path: ['sidebarFavoriteStar'], value: 'favorites' },
+      { op: 'set', path: ['entryLocation'], value: 'both' },
+    ], desc.revision)
 
-    // 4. POST 传入旧格式 enabled: false / true 兼容
-    const postCompat = await fetch(baseUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ enabled: true }),
-    })
-    const postCompatData = await postCompat.json()
-    assert.equal(postCompatData.ok, true)
-    assert.equal(postCompatData.mode, 'all')
-    assert.equal(postCompatData.enabled, true)
+    const updated = settingsService.describe().find((row) => row.ns === ARCHIVE_MANAGER_SETTINGS_NAMESPACE)
+    assert.deepEqual(updated.value, { entryLocation: 'both', sidebarFavoriteStar: 'favorites' })
+    assert.equal(await readFile(legacyPath, 'utf8'), legacyContent, '旧 settings.json 原样保留且未被修改')
+
+    await assert.rejects(
+      () => settingsService.mutate(ARCHIVE_MANAGER_SETTINGS_NAMESPACE, [
+        { op: 'set', path: ['sidebarFavoriteStar'], value: 'invalid' },
+      ]),
+      '非法枚举值必须被 dsh-settings 拒绝',
+    )
+
+    await fiber.dispose()
   } finally {
-    await dispose()
-    server.close()
     if (previousDshHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousDshHome
     await rm(temporary, { recursive: true, force: true }).catch(() => {})
@@ -178,9 +129,36 @@ test('Issue 111: setupSidebarEntry 控制器支持 FavoriteStarMode 三档及设
   const { setupSidebarEntry, ArchiveBundleConfigCard } = client.__test
   assert.equal(typeof setupSidebarEntry, 'function')
 
+  let snapshot = {
+    status: 'ready',
+    value: { entryLocation: 'settings', sidebarFavoriteStar: 'all' },
+    base: undefined,
+    user: {},
+    revision: 0,
+    writable: true,
+  }
+  const listeners = new Set()
+  const mockForm = {
+    getSnapshot: () => snapshot,
+    subscribe(fn) {
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
+    },
+    async set(field, value) {
+      snapshot = {
+        ...snapshot,
+        value: { ...snapshot.value, [field]: value },
+        revision: snapshot.revision + 1,
+      }
+      for (const fn of [...listeners]) fn()
+      return true
+    },
+  }
+
   const slotRegistrations = new Map()
   const mockCtx = {
     locale: { bind: () => (key) => key },
+    get: (name) => name === 'configForms' ? { get: () => mockForm } : undefined,
     slots: {
       inject() { return () => {} },
       register(meta, component) {
@@ -190,22 +168,9 @@ test('Issue 111: setupSidebarEntry 控制器支持 FavoriteStarMode 三档及设
     },
   }
 
-  let serverStarMode = 'all'
   const modeChanges = []
   const boolChanges = []
   const controller = setupSidebarEntry(mockCtx, {
-    callApi: async (path, options) => {
-      if (path === '/sidebar-favorite-star') {
-        if (options?.method === 'POST') {
-          const body = JSON.parse(options.body)
-          if (body.mode) serverStarMode = body.mode
-          else if (typeof body.enabled === 'boolean') serverStarMode = body.enabled ? 'all' : 'none'
-          return { mode: serverStarMode, enabled: serverStarMode !== 'none' }
-        }
-        return { mode: serverStarMode, enabled: serverStarMode !== 'none' }
-      }
-      return { enabled: true }
-    },
     renderPanel: () => null,
     ns: 'dsh-archive-manager',
     onSidebarFavoriteStarModeChange: (val) => {
@@ -224,7 +189,7 @@ test('Issue 111: setupSidebarEntry 控制器支持 FavoriteStarMode 三档及设
   await controller.setSidebarFavoriteStarMode('favorites')
   assert.equal(controller.getSidebarFavoriteStarMode(), 'favorites')
   assert.equal(controller.isSidebarFavoriteStarEnabled(), true)
-  assert.equal(serverStarMode, 'favorites')
+  assert.equal(snapshot.value.sidebarFavoriteStar, 'favorites')
   assert.deepEqual(modeChanges, ['favorites'])
   assert.equal(boolChanges.length, 0, '提供 mode 回调时不应调用布尔回调')
 
@@ -232,7 +197,7 @@ test('Issue 111: setupSidebarEntry 控制器支持 FavoriteStarMode 三档及设
   await controller.setSidebarFavoriteStarMode('none')
   assert.equal(controller.getSidebarFavoriteStarMode(), 'none')
   assert.equal(controller.isSidebarFavoriteStarEnabled(), false)
-  assert.equal(serverStarMode, 'none')
+  assert.equal(snapshot.value.sidebarFavoriteStar, 'none')
   assert.deepEqual(modeChanges, ['favorites', 'none'])
 
   // 4. 验证 ArchiveBundleConfigCard 渲染 SegmentedControl 且包含 3 个选项

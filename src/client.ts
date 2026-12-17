@@ -3043,6 +3043,7 @@ export function startArchiveClient(require: HostRequire) {
 			"sidebar.favoriteStar.all": "全部显示",
 			"sidebar.favoriteStar.favorites": "仅已收藏",
 			"sidebar.favoriteStar.none": "完全隐藏",
+			"sidebar.favoriteStar.saveFailed": "保存收藏星标设置失败，请检查网络或重启宿主进程",
 			"archives.archiveProject": "归档该项目的全部聊天",
 			"archives.archiveUngrouped": "归档全部未分组聊天",
 			"archives.archiveProjectDesc": "将“{name}”中全部 {n} 条未归档会话归档，不受当前搜索筛选影响。之后可在“已归档”中恢复。",
@@ -3188,6 +3189,7 @@ export function startArchiveClient(require: HostRequire) {
 			"sidebar.favoriteStar.all": "Show all",
 			"sidebar.favoriteStar.favorites": "Favorites only",
 			"sidebar.favoriteStar.none": "Hide all",
+			"sidebar.favoriteStar.saveFailed": "Failed to save favorite star setting. Please check your network or restart the host.",
 			"archives.moreActions": "More actions",
 			"archives.archiveProject": "Archive all chats in this project",
 			"archives.archiveUngrouped": "Archive all ungrouped chats",
@@ -3332,6 +3334,7 @@ export function startArchiveClient(require: HostRequire) {
 			"sidebar.favoriteStar.all": "Показывать все",
 			"sidebar.favoriteStar.favorites": "Только избранные",
 			"sidebar.favoriteStar.none": "Скрыть все",
+			"sidebar.favoriteStar.saveFailed": "Не удалось сохранить настройку звезды избранного. Проверьте сеть или перезапустите хост.",
 			"archives.moreActions": "Дополнительно",
 			"archives.archiveProject": "Заархивировать все чаты этого проекта",
 			"archives.archiveUngrouped": "Заархивировать все несгруппированные чаты",
@@ -3477,6 +3480,7 @@ export function startArchiveClient(require: HostRequire) {
 			"sidebar.favoriteStar.all": "すべて表示",
 			"sidebar.favoriteStar.favorites": "お気に入りのみ",
 			"sidebar.favoriteStar.none": "完全に非表示",
+			"sidebar.favoriteStar.saveFailed": "お気に入り星標設定の保存に失敗しました。ネットワークを確認するか、ホストプロセスを再起動してください",
 			"archives.archiveProject": "このプロジェクトの全チャットをアーカイブ",
 			"archives.archiveUngrouped": "未分類チャットをすべてアーカイブ",
 			"archives.archiveProjectDesc": "現在の検索フィルターに関係なく、「{name}」内の未アーカイブセッション全 {n} 件をアーカイブします。後から「アーカイブ済み」で復元できます。",
@@ -3620,6 +3624,7 @@ export function startArchiveClient(require: HostRequire) {
 			"sidebar.favoriteStar.all": "Mostrar todo",
 			"sidebar.favoriteStar.favorites": "Solo favoritos",
 			"sidebar.favoriteStar.none": "Ocultar todo",
+			"sidebar.favoriteStar.saveFailed": "Error al guardar la configuración de la estrella de favoritos. Compruebe su red o reinicie el host.",
 			"archives.archiveProject": "Archivar todos los chats de este proyecto",
 			"archives.archiveUngrouped": "Archivar todos los chats no agrupados",
 			"archives.archiveProjectDesc": "Archiva todas las {n} sesiones no archivadas en “{name}”, independientemente del filtro actual. Puede restaurarlas en Archivados.",
@@ -3763,6 +3768,7 @@ export function startArchiveClient(require: HostRequire) {
 			"sidebar.favoriteStar.all": "Tout afficher",
 			"sidebar.favoriteStar.favorites": "Favoris uniquement",
 			"sidebar.favoriteStar.none": "Tout masquer",
+			"sidebar.favoriteStar.saveFailed": "Échec de l'enregistrement du paramètre d'étoile de favori. Vérifiez votre réseau ou redémarrez l'hôte.",
 			"archives.archiveProject": "Archiver toutes les discussions de ce projet",
 			"archives.archiveUngrouped": "Archiver toutes les discussions non groupées",
 			"archives.archiveProjectDesc": "Archive les {n} sessions non archivées de « {name} », quel que soit le filtre actuel. Vous pourrez les restaurer dans Archivées.",
@@ -3906,6 +3912,7 @@ export function startArchiveClient(require: HostRequire) {
 			"sidebar.favoriteStar.all": "Alle anzeigen",
 			"sidebar.favoriteStar.favorites": "Nur Favoriten",
 			"sidebar.favoriteStar.none": "Vollständig ausblenden",
+			"sidebar.favoriteStar.saveFailed": "Speichern der Favoritenstern-Einstellung fehlgeschlagen. Bitte Netzwerk prüfen oder Host-Prozess neu starten.",
 			"archives.archiveProject": "Alle Chats in diesem Projekt archivieren",
 			"archives.archiveUngrouped": "Alle ungruppierten Chats archivieren",
 			"archives.archiveProjectDesc": "Archiviert alle {n} nicht archivierten Sitzungen in „{name}“ unabhängig vom aktuellen Filter. Sie können sie unter Archiviert wiederherstellen.",
@@ -4049,6 +4056,7 @@ export function startArchiveClient(require: HostRequire) {
 			"sidebar.favoriteStar.all": "Mostrar tudo",
 			"sidebar.favoriteStar.favorites": "Apenas favoritos",
 			"sidebar.favoriteStar.none": "Ocultar tudo",
+			"sidebar.favoriteStar.saveFailed": "Falha ao salvar a configuração da estrela de favoritos. Verifique sua rede ou reinicie o processo do host.",
 			"archives.archiveProject": "Arquivar todas as conversas deste projeto",
 			"archives.archiveUngrouped": "Arquivar todas as conversas não agrupadas",
 			"archives.archiveProjectDesc": "Arquiva todas as {n} sessões não arquivadas em “{name}”, independentemente do filtro atual. Você pode restaurá-las em Arquivadas.",
@@ -6497,7 +6505,7 @@ export function startArchiveClient(require: HostRequire) {
 				t: ctx.locale.bind(NS)
 			});
 
-			const callSettingsApi = async (path: "/sidebar-entry" | "/sidebar-favorite-star" | "/open-in-explorer", options?: RequestInit) => {
+			const callSettingsApi = async (path: "/open-in-explorer", options?: RequestInit) => {
 				const targetUrl = resolveApiUrl(`/api/michengai/dsh-archive-manager${path}`);
 				const reqHeaders = Object.assign({
 					"content-type": "application/json",
@@ -6593,7 +6601,6 @@ export function startArchiveClient(require: HostRequire) {
 			};
 
 			sidebarController = setupSidebarEntry(ctx, {
-				callApi: callSettingsApi,
 				renderPanel: (ownerProps) => (0, react_jsx_runtime.jsx)(ArchivedSessionsSection, Object.assign({}, buildArchivedSectionProps(), ownerProps)),
 				injectProps: buildArchivedSectionProps,
 				ns: NS,
