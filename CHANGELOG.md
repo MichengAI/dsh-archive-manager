@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.10.0] - 2026-12-17
+
+### Behavior Changes
+
+- **Migrated display preferences to DSH native settings** (#148):
+  - **Unified native configuration**: The **Entry Location** (`entryLocation`) and **Sidebar Favorite Star** (`sidebarFavoriteStar`) preferences now use DSH's built-in settings system under the `ui-workspace-archive-manager` plugin entry, sharing profile-level persistence, validation, and live reload. The standalone `$DSH_HOME/archive-manager/settings.json` file and legacy settings HTTP endpoints have been removed (while opening workspace folders in the system file explorer remains available).
+  - **No automatic migration of legacy `settings.json`**: Upgrading does not automatically import or delete an existing `settings.json`. Users who previously customized either preference will start with the default values (**Settings only** / `settings` for entry location, and **Show all** / `all` for sidebar favorite stars) and can readjust them in **Plugins → Archive Manager** inside DSH.
+  - **Refresh existing browser tabs after upgrading**: Unrefreshed browser tabs kept open from before the upgrade will receive `404` if they trigger the removed legacy settings endpoints; refresh the page after restarting DSH.
+
 ## [1.9.1] - 2026-12-16
 
 - **Verified compatibility with DeepSeek Harness `0.3.0-rc.3`**:
