@@ -468,4 +468,111 @@ test('ArchiveBundleConfigCardWrapper 错误提示接线与 CSS Token 规范性�
   const catchBody = catchBlockMatch[1]
   assert.match(catchBody, /setSaveError\(\s*props\.t\(\s*["']entry\.location\.saveFailed["']\s*\)/, 'catch 块内部必须切实调用 setSaveError 赋予国际化错误状态')
   assert.doesNotMatch(catchBody, /0\s*&&/, '禁止任何短路拦截')
+  assert.doesNotMatch(sidebarEntryJs, /syncState\s*=\s*\(\)\s*=>\s*\{[^}]*setSaveError\(null\)/, 'syncState 不得无条件清空 saveError')
+  assert.doesNotMatch(sidebarEntryJs, /syncState\s*=\s*\(\)\s*=>\s*\{[^}]*setFavoriteStarError\(null\)/, 'syncState 不得无条件清空 favoriteStarError')
+})
+
+test('setupSidebarEntry 兼容真实 Cordis Context 延迟提供、缺失 inject 门面、forms.get 异常与并发写快照防抖动', async () => {
+  let definition
+  new Function('window', await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'))({
+    __ModuleLoader__: { load(value) { definition = value } },
+  })
+  const client = definition.factory((id) => {
+    if (id === 'react') return React
+    if (id === 'react/jsx-runtime') return { jsx: React.createElement, jsxs: React.createElement, Fragment: React.Fragment }
+    return new Proxy({}, { get: () => function Dummy() { return null } })
+  })
+  const { setupSidebarEntry } = client.__test
+
+  const slotHarness = {
+    inject() { return () => {} },
+    register() { return () => {} },
+  }
+
+  // 1. 真实 Cordis Context：延迟 provide configForms 与卸载
+  const rootCtx = new Context()
+  rootCtx.provide('locale', { bind: () => (k) => k })
+  rootCtx.provide('slots', slotHarness)
+  const cordisCtrl = setupSidebarEntry(rootCtx, { renderPanel: () => null, ns: 'dsh-archive-manager' })
+  assert.equal(cordisCtrl.getLocation(), 'settings')
+  await assert.rejects(() => cordisCtrl.setLocation('both'), '未提供 configForms 时写操作应拒绝')
+
+  const realMock = createMockConfigForm({ entryLocation: 'sidebar', sidebarFavoriteStar: 'favorites' })
+  const disposeProvide = rootCtx.provide('configForms', realMock.forms)
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(cordisCtrl.getLocation(), 'sidebar', '真实 Cordis Context 延迟 provide 后自动同步 entryLocation')
+  assert.equal(cordisCtrl.getSidebarFavoriteStarMode(), 'favorites', '真实 Cordis Context 延迟 provide 后自动同步 star mode')
+
+  await cordisCtrl.setLocation('both')
+  assert.equal(realMock.form.setCalls.length, 1)
+  disposeProvide()
+  await new Promise((r) => setTimeout(r, 20))
+  await assert.rejects(() => cordisCtrl.setLocation('settings'), '真实 Cordis Context 卸载 configForms 后应恢复不可写')
+  cordisCtrl.destroy()
+
+  // 2. 无 ctx.inject 的最小门面通过 internal/service 事件恢复
+  let currentForms
+  const listeners = new Set()
+  const noInjectCtx = {
+    locale: { bind: () => (k) => k },
+    slots: slotHarness,
+    get(name) { return name === 'configForms' ? currentForms : undefined },
+    on(event, fn) {
+      if (event === 'internal/service') listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+  }
+  const fallbackCtrl = setupSidebarEntry(noInjectCtx, { renderPanel: () => null, ns: 'dsh-archive-manager' })
+  assert.equal(fallbackCtrl.getLocation(), 'settings')
+  currentForms = createMockConfigForm({ entryLocation: 'both', sidebarFavoriteStar: 'none' }).forms
+  for (const fn of listeners) fn('configForms')
+  assert.equal(fallbackCtrl.getLocation(), 'both', '缺失 ctx.inject 时通过 internal/service 同步延迟注入')
+  assert.equal(fallbackCtrl.getSidebarFavoriteStarMode(), 'none')
+  fallbackCtrl.destroy()
+  assert.equal(listeners.size, 0, 'destroy 时移除 internal/service 监听')
+
+  // 3. forms.get 抛错与 ctx.get 抛错安全降级而不崩溃
+  const brokenCtrl = setupSidebarEntry({
+    locale: { bind: () => (k) => k },
+    slots: slotHarness,
+    get() { throw new Error('boom get') },
+    inject(deps, fn) {
+      if (deps.includes('configForms')) {
+        return fn({ configForms: { get() { throw new Error('boom forms.get') } } })
+      }
+    },
+  }, { renderPanel: () => null, ns: 'dsh-archive-manager' })
+  assert.equal(brokenCtrl.getLocation(), 'settings')
+  await assert.rejects(() => brokenCtrl.setLocation('both'))
+  brokenCtrl.destroy()
+
+  // 4. 在途写期间收到旧值快照不短暂回弹，写完成后对账最终快照
+  const observedLocations = []
+  let releaseWrite
+  const delayedMock = createMockConfigForm({ entryLocation: 'settings', sidebarFavoriteStar: 'all' }, {
+    onSet: async () => {
+      await new Promise((resolve) => { releaseWrite = resolve })
+      return true
+    },
+  })
+  const debounceCtrl = setupSidebarEntry({
+    locale: { bind: () => (k) => k },
+    slots: slotHarness,
+    get: (name) => (name === 'configForms' ? delayedMock.forms : undefined),
+  }, {
+    renderPanel: () => null,
+    ns: 'dsh-archive-manager',
+    onLocationChange: (loc) => observedLocations.push(loc),
+  })
+
+  const writePromise = debounceCtrl.setLocation('both')
+  assert.equal(debounceCtrl.getLocation(), 'both')
+  // 在途期间注入滞后的旧值快照（模拟并发中间态）
+  delayedMock.form.pushHostUpdate({ status: 'ready', value: { entryLocation: 'settings', sidebarFavoriteStar: 'all' } })
+  assert.equal(debounceCtrl.getLocation(), 'both', '在途写期间滞后快照不得把乐观状态拉回旧值')
+  releaseWrite()
+  await writePromise
+  assert.equal(debounceCtrl.getLocation(), 'both')
+  assert.deepEqual(observedLocations, ['both'])
+  debounceCtrl.destroy()
 })
