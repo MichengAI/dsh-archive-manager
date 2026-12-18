@@ -2417,6 +2417,66 @@ test("diagnoseDeletedWorkspaces 准确区分失效工作区、仍在本地工作
 	);
 });
 
+test("diagnoseDeletedWorkspaces 不把已登记主会话的子代理当作旧目录残留，清理也不误删它们", async () => {
+	const cwdNew = "D:\\\\moved-ws\\\\new-location";
+	const cwdOldGone = "D:\\\\moved-ws\\\\old-location";
+	const cwdOldPresent = "D:\\\\moved-ws\\\\unregistered-but-present";
+	const cwdLoose = "D:\\\\moved-ws\\\\really-unlinked";
+	const sMain = SID(1101);
+	const sChild = SID(1102);
+	const sGrandchild = SID(1103);
+	const sChildPresent = SID(1104);
+	const sLooseParent = SID(1105);
+	const sLooseChild = SID(1106);
+
+	const env = buildRoot({
+		headers: [
+			header(sMain, cwdNew),
+			header(sChild, cwdOldGone, { parentSession: sMain, origin: "subagent" }),
+			header(sGrandchild, cwdOldGone, { parentSession: sChild, origin: "subagent" }),
+			header(sChildPresent, cwdOldPresent, { parentSession: sMain, origin: "subagent" }),
+			header(sLooseParent, cwdLoose),
+			header(sLooseChild, cwdLoose, { parentSession: sLooseParent, origin: "subagent" }),
+		],
+		workspaces: { [A]: workspace(cwdNew, [sMain]) },
+	});
+	const byId = new Map(env.persistence.headers.map((h) => [h.id, h]));
+	rmSync(byId.get(sChild).cwd, { recursive: true, force: true });
+	rmSync(byId.get(sLooseParent).cwd, { recursive: true, force: true });
+
+	const registry = await mountWorkspaceRegistry(env);
+	const diagnosis = await registry.diagnoseDeletedWorkspaces();
+	assert.equal(diagnosis.count, 1, "主会话仍在工作区时，它的子代理/孙代理会话即使 cwd 是旧路径也不得生成残留分组");
+	assert.equal(diagnosis.totalSessions, 2);
+	assert.deepEqual(
+		diagnosis.items.map((item) => ({
+			cwd: item.cwd,
+			directoryExists: item.directoryExists,
+			unarchivedCount: item.unarchivedCount,
+			archivedCount: item.archivedCount,
+			hiddenCount: item.hiddenCount,
+			totalCount: item.totalCount,
+		})),
+		[{
+			cwd: byId.get(sLooseParent).cwd,
+			directoryExists: false,
+			unarchivedCount: 1,
+			archivedCount: 0,
+			hiddenCount: 1,
+			totalCount: 2,
+		}],
+	);
+
+	const cleaned = await registry.cleanDeletedWorkspaces();
+	assert.deepEqual(cleaned.cleanedCwds, [byId.get(sLooseParent).cwd]);
+	assert.deepEqual([...cleaned.cleanedSessionIds].sort(), [sLooseParent, sLooseChild].sort());
+	assert.equal(cleaned.failures.length, 0);
+	assert.equal(existsSync(env.located.get(sChild)), true, "已登记主会话的子代理日志不得被默认清理");
+	assert.equal(existsSync(env.located.get(sGrandchild)), true, "多级子代理日志不得被默认清理");
+	assert.equal(existsSync(env.located.get(sChildPresent)), true, "旧目录仍在时也不得被当作可恢复的未关联工作区");
+	assert.equal(existsSync(env.located.get(sMain)), true, "主会话日志保持不动");
+});
+
 test("cleanDeletedWorkspaces 默认只清失效目录并清理空桶与标记，显式清理绝不删除本地项目文件夹", async () => {
 	const cwdMissing = "D:\\clean-missing";
 	const cwdPresent = "D:\\clean-present";

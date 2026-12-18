@@ -1876,6 +1876,35 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			}
 		}
 
+		// 子代理/旁路会话通常不会登记在 workspace.sessionIds，而是通过 parentSession 挂在主会话下。
+		// 项目目录改名或移动后，主会话会被重新挂到新路径的工作区，但这些子会话的旧 cwd 仍可能指向已不存在的旧目录；
+		// 不能仅凭自身 ID 未登记就把它当作“未关联工作区的旧目录残留”。沿 parentSession 能找到已登记祖先会话的，归属随主会话。
+		const accountedAncestryCache = new Map<string, boolean>();
+		const hasAccountedAncestor = (header: Header): boolean => {
+			const trail: string[] = [];
+			const visited = new Set<string>();
+			let parentId = typeof header.parentSession === "string" ? header.parentSession : "";
+			while (parentId.length > 0 && !visited.has(parentId)) {
+				const cached = accountedAncestryCache.get(parentId);
+				if (cached !== void 0) {
+					for (const id of trail) accountedAncestryCache.set(id, cached);
+					return cached;
+				}
+				visited.add(parentId);
+				if (accountedSessionIds.has(parentId)) {
+					accountedAncestryCache.set(parentId, true);
+					for (const id of trail) accountedAncestryCache.set(id, true);
+					return true;
+				}
+				trail.push(parentId);
+				const parent = headersById.get(parentId);
+				if (parent === void 0) break;
+				parentId = typeof parent.parentSession === "string" ? parent.parentSession : "";
+			}
+			for (const id of trail) accountedAncestryCache.set(id, false);
+			return false;
+		};
+
 		const archivedSet = new Set(state.archivedSessionIds);
 		const groupsMap = new Map<string, {
 			workspaceId?: string;
@@ -1893,6 +1922,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 
 		for (const header of headersById.values()) {
 			if (accountedSessionIds.has(header.id) || isImSessionId(header.id)) continue;
+			if (hasAccountedAncestor(header)) continue;
 			if (typeof header.cwd !== "string" || header.cwd.length === 0 || !isAbsolute(header.cwd)) continue;
 			const info = await resolvePath(header.cwd, pathCache);
 			const registered = registeredByKey.get(info.canonicalKey) ?? registeredByKey.get(info.lexicalKey);
