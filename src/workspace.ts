@@ -1878,9 +1878,13 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 
 		// 子代理/旁路会话通常不会登记在 workspace.sessionIds，而是通过 parentSession 挂在主会话下。
 		// 项目目录改名或移动后，主会话会被重新挂到新路径的工作区，但这些子会话的旧 cwd 仍可能指向已不存在的旧目录；
-		// 不能仅凭自身 ID 未登记就把它当作“未关联工作区的旧目录残留”。沿 parentSession 能找到已登记祖先会话的，归属随主会话。
+		// 不能仅凭自身 ID 未登记就把它当作“未关联工作区的旧目录残留”。
+		// 注意：普通历史 fork 与 rewind 分支也会携带 parentSession，但属于独立可见的用户会话，
+		// 因此仅在自身与沿途未登记祖先均为 subagent / side 时才沿 parentSession 继承已登记祖先归属。
+		const isDependentOrigin = (origin: unknown): boolean => origin === "subagent" || origin === "side";
 		const accountedAncestryCache = new Map<string, boolean>();
 		const hasAccountedAncestor = (header: Header): boolean => {
+			if (!isDependentOrigin(header.origin)) return false;
 			const trail: string[] = [];
 			const visited = new Set<string>();
 			let parentId = typeof header.parentSession === "string" ? header.parentSession : "";
@@ -1898,7 +1902,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 				}
 				trail.push(parentId);
 				const parent = headersById.get(parentId);
-				if (parent === void 0) break;
+				if (parent === void 0 || !isDependentOrigin(parent.origin)) break;
 				parentId = typeof parent.parentSession === "string" ? parent.parentSession : "";
 			}
 			for (const id of trail) accountedAncestryCache.set(id, false);
