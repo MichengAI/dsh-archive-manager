@@ -847,10 +847,7 @@ export function startArchiveClient(require: HostRequire) {
 					schedulePass();
 				}, 600);
 			};
-			const observer = new MutationObserver((records) => {
-				if (mutationTouches(records, '[data-row-key], [role="menu"]')) schedulePass();
-			});
-			observer.observe(document.body, { childList: true, subtree: true });
+			const observer = observeBodyMutations('[data-row-key], [role="menu"]', schedulePass);
 			// 行组件挂载前就把收藏读进来，避免开关先出现、列表还是空状态。
 			favoriteRow.ensure().catch(() => {});
 			const unsubscribers = [
@@ -2416,43 +2413,312 @@ export function startArchiveClient(require: HostRequire) {
 		}
 		interface TouchCandidate {
 			nodeType?: number;
+			parentElement?: TouchCandidate | null;
+			firstElementChild?: TouchCandidate | null;
+			lastElementChild?: TouchCandidate | null;
+			hasAttribute?(name: string): boolean;
+			getAttribute?(name: string): string | null;
 			matches?(selector: string): boolean;
 			querySelector?(selector: string): unknown;
 			closest?(selector: string): unknown;
 		}
-		/** 判断变更批次是否触及指定选择器（含其后代与祖先容器），避免流式输出时每帧全量扫描。 */
-		function mutationTouches(records: readonly MutationRecord[], selector: string): boolean {
-			for (const record of records) {
-				if (record.type === "characterData") {
-					const parent = record.target.parentElement;
-					if (parent !== null && parent.closest(selector) !== null) return true;
-					continue;
+		/**
+		 * 识别富文本输入框根节点（直接读属性，避免误触发测试桩的宽泛 matches 模拟）。
+		 * 前提：宿主弹层与菜单通过 portal 挂载在 document.body 下，而非嵌套在 contenteditable="true" 内部。
+		 */
+		function isComposerRootCandidate(element: TouchCandidate): boolean {
+			return typeof element.hasAttribute === "function" &&
+				(element.hasAttribute("data-composer-input") || element.getAttribute?.("contenteditable") === "true");
+		}
+		/** 判断节点是否位于富文本输入框子树内部，并将沿途祖先写入批次缓存。 */
+		function isInsideComposerSubtree(node: TouchCandidate | null | undefined, cache: Map<object, boolean>): boolean {
+			if (!node || node.nodeType !== 1) return false;
+			const cached = cache.get(node);
+			if (cached !== undefined) return cached;
+			const trail: TouchCandidate[] = [];
+			let cursor: TouchCandidate | null | undefined = node;
+			let inside = false;
+			while (cursor && cursor.nodeType === 1) {
+				const known = cache.get(cursor);
+				if (known !== undefined) {
+					inside = known;
+					break;
 				}
-				const target = record.target as unknown as TouchCandidate | null;
-				if (target && target.nodeType === 1) {
-					if (typeof target.matches === "function" && target.matches(selector)) return true;
-					if (typeof target.closest === "function" && target.closest(selector) !== null) return true;
+				trail.push(cursor);
+				if (isComposerRootCandidate(cursor)) {
+					inside = true;
+					break;
 				}
-				if (record.addedNodes) {
-					for (const node of record.addedNodes) {
-						if (node.nodeType !== 1) continue;
-						const element = node as unknown as TouchCandidate;
-						if (typeof element.matches === "function" && element.matches(selector)) return true;
-						if (typeof element.querySelector === "function" && element.querySelector(selector) !== null) return true;
-						if (typeof element.closest === "function" && element.closest(selector) !== null) return true;
+				cursor = cursor.parentElement;
+			}
+			for (const item of trail) cache.set(item, inside);
+			return inside;
+		}
+		/**
+		 * 单遍扫描变更批次触及的目标选择器列表；每个选择器保持原始字面量调用 DOM API，
+		 * 避免拼接选择器破坏宿主或测试桩的精确匹配，并按选择器隔离祖先链缓存。
+		 */
+		function scanMutationSelectors(
+			records: readonly MutationRecord[],
+			selectors: readonly string[],
+			composerCache?: Map<object, boolean>,
+		): boolean[] {
+			const hits = selectors.map(() => false);
+			let pendingCount = selectors.length;
+			if (pendingCount === 0 || records.length === 0) return hits;
+
+			const sharedComposerCache = composerCache ?? new Map<object, boolean>();
+			const states = selectors.map((selector) => ({
+				selector,
+				skipComposer: !selector.includes("composer") && !selector.includes("contenteditable"),
+				ancestorCache: new Map<object, boolean>(),
+				lastVerifiedFalseTarget: null as TouchCandidate | null,
+			}));
+			const allSkipComposer = states.every((state) => state.skipComposer);
+			let lastSkippedTarget: TouchCandidate | null = null;
+
+			const targetInSelector = (
+				element: TouchCandidate,
+				state: (typeof states)[number],
+			): boolean => {
+				const cached = state.ancestorCache.get(element);
+				if (cached !== undefined) return cached;
+				if (typeof element.matches === "function" && element.matches(state.selector)) {
+					state.ancestorCache.set(element, true);
+					return true;
+				}
+				const parent = element.parentElement;
+				if (parent && state.ancestorCache.get(parent) === false) {
+					state.ancestorCache.set(element, false);
+					return false;
+				}
+				const hit = typeof element.closest === "function" && element.closest(state.selector) !== null;
+				state.ancestorCache.set(element, hit);
+				if (!hit && parent) {
+					let cursor: TouchCandidate | null | undefined = parent;
+					while (cursor && cursor.nodeType === 1 && !state.ancestorCache.has(cursor)) {
+						state.ancestorCache.set(cursor, false);
+						cursor = cursor.parentElement;
 					}
 				}
-				if (record.removedNodes) {
-					for (const node of record.removedNodes) {
-						if (node.nodeType !== 1) continue;
-						const element = node as unknown as TouchCandidate;
-						if (typeof element.matches === "function" && element.matches(selector)) return true;
-						if (typeof element.querySelector === "function" && element.querySelector(selector) !== null) return true;
-						if (typeof element.closest === "function" && element.closest(selector) !== null) return true;
+				return hit;
+			};
+
+			const nodeTouchesState = (
+				element: TouchCandidate,
+				target: TouchCandidate | null,
+				targetVerifiedFalse: boolean,
+				markAddedFalse: boolean,
+				state: (typeof states)[number],
+			): boolean => {
+				if (state.skipComposer && isComposerRootCandidate(element)) return false;
+				if (typeof element.matches === "function" && element.matches(state.selector)) return true;
+				const hasFirstChildProp = "firstElementChild" in element;
+				if (!hasFirstChildProp) {
+					if (typeof element.querySelector === "function" && element.querySelector(state.selector) !== null) return true;
+				} else {
+					const firstChild = element.firstElementChild ?? null;
+					if (firstChild !== null) {
+						// 单个无子元素节点（如 <p><span>...</span></p>）直接匹配，跳过完整子树查询。
+						if (
+							firstChild === element.lastElementChild &&
+							firstChild.firstElementChild === null &&
+							typeof firstChild.matches === "function"
+						) {
+							if (firstChild.matches(state.selector)) return true;
+							if (markAddedFalse && targetVerifiedFalse && element.parentElement === target) {
+								state.ancestorCache.set(firstChild, false);
+							}
+						} else if (typeof element.querySelector === "function" && element.querySelector(state.selector) !== null) {
+							return true;
+						}
+					}
+				}
+				if (targetVerifiedFalse && element.parentElement === target) {
+					if (markAddedFalse) state.ancestorCache.set(element, false);
+					return false;
+				}
+				if (element.parentElement === null && typeof element.matches === "function") return false;
+				return typeof element.closest === "function" && element.closest(state.selector) !== null;
+			};
+
+			for (let recordIndex = 0; recordIndex < records.length && pendingCount > 0; recordIndex += 1) {
+				const record = records[recordIndex];
+				if (record.type === "characterData") {
+					const parent = record.target?.parentElement as unknown as TouchCandidate | null | undefined;
+					if (!parent) continue;
+					const insideComposer = allSkipComposer &&
+						(parent === lastSkippedTarget || isInsideComposerSubtree(parent, sharedComposerCache));
+					if (insideComposer) {
+						lastSkippedTarget = parent;
+						continue;
+					}
+					for (let s = 0; s < states.length; s += 1) {
+						if (hits[s]) continue;
+						const state = states[s];
+						if (state.skipComposer && isInsideComposerSubtree(parent, sharedComposerCache)) continue;
+						if (targetInSelector(parent, state)) {
+							hits[s] = true;
+							pendingCount -= 1;
+						}
+					}
+					continue;
+				}
+
+				const target = record.target as unknown as TouchCandidate | null;
+				if (target && target.nodeType === 1 && allSkipComposer) {
+					if (target === lastSkippedTarget) continue;
+					if (isInsideComposerSubtree(target, sharedComposerCache)) {
+						lastSkippedTarget = target;
+						continue;
+					}
+				}
+
+				for (let s = 0; s < states.length; s += 1) {
+					if (hits[s]) continue;
+					const state = states[s];
+					let targetVerifiedFalse = false;
+					if (target && target.nodeType === 1) {
+						if (state.skipComposer && isInsideComposerSubtree(target, sharedComposerCache)) continue;
+						if (target === state.lastVerifiedFalseTarget) {
+							targetVerifiedFalse = true;
+						} else if (targetInSelector(target, state)) {
+							hits[s] = true;
+							pendingCount -= 1;
+							continue;
+						} else {
+							targetVerifiedFalse = true;
+							state.lastVerifiedFalseTarget = target;
+						}
+					}
+
+					const addedNodes = record.addedNodes;
+					if (addedNodes) {
+						let matched = false;
+						for (let index = 0; index < addedNodes.length; index += 1) {
+							const node = addedNodes[index];
+							if (node.nodeType !== 1) continue;
+							if (nodeTouchesState(node as unknown as TouchCandidate, target, targetVerifiedFalse, true, state)) {
+								matched = true;
+								break;
+							}
+						}
+						if (matched) {
+							hits[s] = true;
+							pendingCount -= 1;
+							continue;
+						}
+					}
+
+					const removedNodes = record.removedNodes;
+					if (removedNodes) {
+						let matched = false;
+						for (let index = 0; index < removedNodes.length; index += 1) {
+							const node = removedNodes[index];
+							if (node.nodeType !== 1) continue;
+							if (nodeTouchesState(node as unknown as TouchCandidate, target, targetVerifiedFalse, false, state)) {
+								matched = true;
+								break;
+							}
+						}
+						if (matched) {
+							hits[s] = true;
+							pendingCount -= 1;
+						}
 					}
 				}
 			}
-			return false;
+
+			return hits;
+		}
+		/** 判断变更批次是否触及指定选择器（含其后代与祖先容器），避免巨型草稿挂载或流式输出时重复扫描无关子树。 */
+		function mutationTouches(records: readonly MutationRecord[], selector: string, composerCache?: Map<object, boolean>): boolean {
+			return scanMutationSelectors(records, [selector], composerCache)[0] === true;
+		}
+		interface BodyObserverEntry {
+			selector: string;
+			onTouch: () => void;
+			hub: BodyObserverHub;
+		}
+		interface BodyObserverHub {
+			doc: Document;
+			body: HTMLElement;
+			ObserverCtor: typeof MutationObserver;
+			observer: MutationObserver;
+			entries: Set<BodyObserverEntry>;
+		}
+		let bodyObserverHub: BodyObserverHub | null = null;
+		/**
+		 * 共享单一的 document.body MutationObserver：避免多路观察器对同批 DOM 变更重复建表并全量遍历；
+		 * 绝不在 document.body 上开启 characterData，并单遍扫描去重后的订阅选择器再精确唤醒。
+		 */
+		function observeBodyMutations(selector: string, onTouch: () => void): { disconnect(): void } {
+			if (typeof document === "undefined" || !document.body || typeof MutationObserver === "undefined") {
+				return { disconnect() {} };
+			}
+			if (
+				bodyObserverHub === null ||
+				bodyObserverHub.doc !== document ||
+				bodyObserverHub.body !== document.body ||
+				bodyObserverHub.ObserverCtor !== MutationObserver
+			) {
+				const previousHub = bodyObserverHub;
+				previousHub?.observer.disconnect();
+				// 仅在同一 document 与 MutationObserver 环境下替换 document.body 时迁移订阅；切换了全局 document（如测试隔离）则开启新表。
+				const canMigrate = previousHub !== null && previousHub.doc === document && previousHub.ObserverCtor === MutationObserver;
+				const entries = canMigrate ? previousHub.entries : new Set<BodyObserverEntry>();
+				const hub: BodyObserverHub = {
+					doc: document,
+					body: document.body,
+					ObserverCtor: MutationObserver,
+					entries,
+					observer: null as unknown as MutationObserver,
+				};
+				for (const existing of entries) existing.hub = hub;
+				hub.observer = new MutationObserver((records) => {
+					if (hub.entries.size === 0 || records.length === 0) return;
+					const composerCache = new Map<object, boolean>();
+					const snapshot = Array.from(hub.entries);
+					const uniqueSelectors: string[] = [];
+					const selectorIndex = new Map<string, number>();
+					for (const item of snapshot) {
+						if (!selectorIndex.has(item.selector)) {
+							selectorIndex.set(item.selector, uniqueSelectors.length);
+							uniqueSelectors.push(item.selector);
+						}
+					}
+					const hits = scanMutationSelectors(records, uniqueSelectors, composerCache);
+					for (const item of snapshot) {
+						if (!hub.entries.has(item)) continue;
+						const idx = selectorIndex.get(item.selector);
+						if (idx !== undefined && hits[idx]) {
+							try {
+								item.onTouch();
+							} catch (err) {
+								console.warn("archive-manager: DOM observer callback failed", err);
+							}
+						}
+					}
+				});
+				hub.observer.observe(document.body, { childList: true, subtree: true });
+				bodyObserverHub = hub;
+			}
+			const hub = bodyObserverHub;
+			const entry: BodyObserverEntry = { selector, onTouch, hub };
+			hub.entries.add(entry);
+			let disconnected = false;
+			return {
+				disconnect() {
+					if (disconnected) return;
+					disconnected = true;
+					const activeHub = entry.hub;
+					activeHub.entries.delete(entry);
+					if (activeHub.entries.size === 0) {
+						activeHub.observer.disconnect();
+						if (bodyObserverHub === activeHub) bodyObserverHub = null;
+					}
+				},
+			};
 		}
 		/**
 		* 100% 对齐 dshmarket：用纯属性标记控制 ::before 伪元素渲染图标。
@@ -2505,11 +2771,48 @@ export function startArchiveClient(require: HostRequire) {
 				}
 				let disposed = false;
 				let scheduled = false;
+				const navObservers = new Map<Element, { navObserver: MutationObserver; parentObserver: MutationObserver | null }>();
+				const getActiveNavs = (): Element[] => {
+					const all = typeof document.querySelectorAll === "function"
+						? Array.from(document.querySelectorAll('[role="dialog"] nav'))
+						: [];
+					if (all.length > 0) return all;
+					const first = typeof document.querySelector === "function"
+						? document.querySelector('[role="dialog"] nav')
+						: null;
+					return first !== null ? [first] : [];
+				};
+				const syncNavCharacterObserver = () => {
+					const activeNavs = getActiveNavs().filter((nav) => (nav as { isConnected?: boolean }).isConnected !== false);
+					const activeSet = new Set(activeNavs);
+					for (const [nav, handles] of navObservers) {
+						if (!activeSet.has(nav) || (nav as { isConnected?: boolean }).isConnected === false) {
+							handles.navObserver.disconnect();
+							handles.parentObserver?.disconnect();
+							navObservers.delete(nav);
+						}
+					}
+					if (typeof MutationObserver !== "function") return;
+					for (const nav of activeNavs) {
+						if (navObservers.has(nav)) continue;
+						// 仅在设置弹窗开启时局部监听导航文本变化，避免在 document.body 上全局开启 characterData。
+						const navObserver = new MutationObserver(() => schedule());
+						navObserver.observe(nav, { childList: true, subtree: true, characterData: true });
+						const parent = (nav as { parentElement?: Element | null }).parentElement ?? null;
+						let parentObserver: MutationObserver | null = null;
+						if (parent !== null && parent !== document.body && parent !== document.documentElement) {
+							parentObserver = new MutationObserver(() => schedule());
+							parentObserver.observe(parent, { childList: true });
+						}
+						navObservers.set(nav, { navObserver, parentObserver });
+					}
+				};
 				const sync = () => {
 					scheduled = false;
 					if (disposed) return;
 					const label = ctx.locale.bind(NS)("archived.badge");
 					for (const row of document.querySelectorAll<HTMLElement>(SETTINGS_NAV_ROW_SELECTOR)) applySettingsNavIcon(row, label);
+					syncNavCharacterObserver();
 				};
 				const schedule = () => {
 					if (scheduled || disposed) return;
@@ -2518,13 +2821,15 @@ export function startArchiveClient(require: HostRequire) {
 					else setTimeout(sync, 16);
 				};
 				sync();
-				const observer = new MutationObserver((records) => {
-					if (mutationTouches(records, '[role="dialog"] nav')) schedule();
-				});
-				observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+				const observer = observeBodyMutations('[role="dialog"] nav', schedule);
 				return () => {
 					disposed = true;
 					observer.disconnect();
+					for (const handles of navObservers.values()) {
+						handles.navObserver.disconnect();
+						handles.parentObserver?.disconnect();
+					}
+					navObservers.clear();
 					for (const row of document.querySelectorAll<HTMLElement>(`[${SETTINGS_NAV_ICON_MARKER}]`)) restoreSettingsNavIcon(row);
 					style?.remove?.();
 				};
@@ -4802,7 +5107,7 @@ export function startArchiveClient(require: HostRequire) {
                 }
 
                 // 侧栏纯属性隐藏控制器（不插拔 React 节点，防止 removeChild 冲突；保留 workspace-tree 未归档子节点可见性）
-                let domObserver: MutationObserver | null = null;
+                let domObserver: { disconnect(): void } | null = null;
                 let unsubArchiveStore: (() => void) | undefined;
                 let unsubDomSessions: (() => void) | undefined;
                 let unsubDomWorkspaces: (() => void) | undefined;
@@ -4851,10 +5156,7 @@ export function startArchiveClient(require: HostRequire) {
                     unsubDomSessions = typeof ctx.sessions.list?.subscribe === "function" ? ctx.sessions.list.subscribe(scheduleHidePass) : undefined;
                     unsubDomWorkspaces = typeof ctx.workspaces.list?.subscribe === "function" ? ctx.workspaces.list.subscribe(scheduleHidePass) : undefined;
                     if (typeof MutationObserver !== "undefined" && document.body) {
-                        domObserver = new MutationObserver((records) => {
-                            if (mutationTouches(records, "[data-row-key]")) scheduleHidePass();
-                        });
-                        domObserver.observe(document.body, { childList: true, subtree: true });
+                        domObserver = observeBodyMutations("[data-row-key]", scheduleHidePass);
                     }
                     scheduleHidePass();
                 }
@@ -6070,10 +6372,7 @@ export function startArchiveClient(require: HostRequire) {
 					if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
 					else setTimeout(run, 16);
 				};
-				const observer = new MutationObserver((records) => {
-					if (mutationTouches(records, '[role="menu"]')) scheduleInject();
-				});
-				observer.observe(document.body, { childList: true, subtree: true });
+				const observer = observeBodyMutations('[role="menu"]', scheduleInject);
 				const unsubscribeSessions = ctx.sessions.list?.subscribe?.(scheduleRevalidate);
 				const unsubscribeWorkspaces = ctx.workspaces.list?.subscribe?.(scheduleRevalidate);
 
@@ -6686,6 +6985,7 @@ export function startArchiveClient(require: HostRequire) {
 			restoreSettingsNavIcon,
 			installSettingsNavIcon,
 			mutationTouches,
+			observeBodyMutations,
 			resolveRowHasStatus,
 			activeSessionActivity,
 			activeSessionRefusal,
