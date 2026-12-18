@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.10.3] - 2026-12-18
+
+### Bug Fixes
+
+- **Avoided misreporting or deleting subagent logs of active workspaces after folder moves** (#150):
+  - **Follow active parent workspaces for child and side sessions**: When a project directory is renamed or moved, or when a main conversation is moved to a new workspace, its historical subagent and side conversations still pointing to the old directory are no longer listed under deleted-workspace residuals or removed during default cleanup;
+  - **Preserve recovery and cleanup for independent conversations**: Unlinked independent branched (fork) and rewound conversations—as well as subagents whose parent conversation is also unlinked—continue to be detected normally for workspace history recovery and missing-directory cleanup.
+
 ## [1.10.2] - 2026-12-18
 
 ### Bug Fixes
