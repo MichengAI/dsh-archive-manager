@@ -1705,6 +1705,10 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			items,
 		};
 	}
+	/**
+	 * 恢复或创建工作区并重新关联历史可见会话。
+	 * `skippedSessionIds` 仅记录该工作区下无已登记祖先的隐藏会话（如独立会话的子代理、旁路或空白占位）。
+	 */
 	async restoreWorkspaceHistory(input: unknown): Promise<RestoreWorkspaceHistoryResult> {
 		const { cwd } = restoreWorkspaceHistoryInputSchema.parse(input);
 		let infoStat;
@@ -1902,6 +1906,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 				}
 				trail.push(parentId);
 				const parent = headersById.get(parentId);
+				// 中间祖先头部缺失，或遇到未登记的独立会话（如普通 fork / rewind）时即断链，按未归属处理。
 				if (parent === void 0 || !isDependentOrigin(parent.origin)) break;
 				parentId = typeof parent.parentSession === "string" ? parent.parentSession : "";
 			}

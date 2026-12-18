@@ -2492,6 +2492,9 @@ test("hasAccountedAncestor 仅沿 subagent/side 追溯：普通 fork 与 rewind 
 	const sForkDetached = SID(1206);
 	const sForkSub = SID(1207);
 	const sRewindDetached = SID(1208);
+	const sRewindDetachedSub = SID(1213);
+	const sAccountedMissing = SID(1214);
+	const sChildOfMissingAccounted = SID(1215);
 	const sForkReattach = SID(1209);
 	const sRewindReattach = SID(1210);
 	const sCyc1 = SID(1211);
@@ -2504,16 +2507,18 @@ test("hasAccountedAncestor 仅沿 subagent/side 追溯：普通 fork 与 rewind 
 			header(sSideSub, cwdOldGone, { parentSession: sSide, origin: "subagent" }),
 			header(sRewindAccounted, cwdWsA, { parentSession: sMain, origin: "rewind", isSeeded: true }),
 			header(sRewindSub, cwdOldGone, { parentSession: sRewindAccounted, origin: "subagent" }),
+			header(sChildOfMissingAccounted, cwdOldGone, { parentSession: sAccountedMissing, origin: "subagent" }),
 			header(sForkDetached, cwdForkGone, { parentSession: sMain, isSeeded: true }),
 			header(sForkSub, cwdForkGone, { parentSession: sForkDetached, origin: "subagent" }),
 			header(sRewindDetached, cwdForkGone, { parentSession: sMain, origin: "rewind", isSeeded: true }),
+			header(sRewindDetachedSub, cwdForkGone, { parentSession: sRewindDetached, origin: "subagent" }),
 			header(sForkReattach, cwdWsB, { parentSession: sMain, isSeeded: true }),
 			header(sRewindReattach, cwdWsB, { parentSession: sMain, origin: "rewind", isSeeded: true }),
 			header(sCyc1, cwdCyclePresent, { parentSession: sCyc2, origin: "subagent" }),
 			header(sCyc2, cwdCyclePresent, { parentSession: sCyc1, origin: "subagent" }),
 		],
 		workspaces: {
-			[A]: workspace(cwdWsA, [sMain, sRewindAccounted]),
+			[A]: workspace(cwdWsA, [sMain, sRewindAccounted, sAccountedMissing]),
 			[B]: workspace(cwdWsB, []),
 		},
 	});
@@ -2524,11 +2529,11 @@ test("hasAccountedAncestor 仅沿 subagent/side 追溯：普通 fork 与 rewind 
 	const registry = await mountWorkspaceRegistry(env);
 
 	const diagnosis = await registry.diagnoseDeletedWorkspaces();
-	assert.equal(diagnosis.count, 2, "side/rewind 下子代理不误报，普通 fork/rewind 及成环未登记组仍应检出");
+	assert.equal(diagnosis.count, 2, "side/rewind 下子代理及缺失父头但已登记的祖先均不误报，未登记 fork/rewind 及成环组仍应检出");
 	assert.deepEqual(
 		diagnosis.items.map((item) => ({ cwd: item.cwd, directoryExists: item.directoryExists, totalCount: item.totalCount, hiddenCount: item.hiddenCount })),
 		[
-			{ cwd: byId.get(sForkDetached).cwd, directoryExists: false, totalCount: 3, hiddenCount: 1 },
+			{ cwd: byId.get(sForkDetached).cwd, directoryExists: false, totalCount: 4, hiddenCount: 2 },
 			{ cwd: byId.get(sCyc1).cwd, directoryExists: true, totalCount: 2, hiddenCount: 2 },
 		],
 	);
@@ -2536,15 +2541,17 @@ test("hasAccountedAncestor 仅沿 subagent/side 追溯：普通 fork 与 rewind 
 	const reattachable = await registry.diagnoseReattachableWorkspaces();
 	assert.equal(reattachable.count, 1, "未关联的历史 fork 与 rewind 会话仍应识别为可重新关联");
 	assert.equal(reattachable.totalSessions, 2);
+	assert.equal(reattachable.items[0].hiddenCount, 0);
 
 	const restored = await registry.restoreWorkspaceHistory({ cwd: byId.get(sForkReattach).cwd });
 	assert.deepEqual([...restored.restoredSessionIds].sort(), [sForkReattach, sRewindReattach].sort());
 
 	const cleaned = await registry.cleanDeletedWorkspaces();
-	assert.deepEqual([...cleaned.cleanedSessionIds].sort(), [sForkDetached, sForkSub, sRewindDetached].sort());
+	assert.deepEqual([...cleaned.cleanedSessionIds].sort(), [sForkDetached, sForkSub, sRewindDetached, sRewindDetachedSub].sort());
 	assert.equal(existsSync(env.located.get(sSide)), true, "已登记主会话的 side 会话不得被默认清理");
 	assert.equal(existsSync(env.located.get(sSideSub)), true, "side 下的子代理不得被默认清理");
 	assert.equal(existsSync(env.located.get(sRewindSub)), true, "已登记 rewind 会话的子代理不得被默认清理");
+	assert.equal(existsSync(env.located.get(sChildOfMissingAccounted)), true, "父头缺失但 parentSession 已登记在工作区的子代理不得被误清");
 });
 
 test("cleanDeletedWorkspaces 默认只清失效目录并清理空桶与标记，显式清理绝不删除本地项目文件夹", async () => {
