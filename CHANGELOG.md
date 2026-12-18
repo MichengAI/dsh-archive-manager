@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.10.2] - 2026-12-18
+
+### Bug Fixes
+
+- **Avoided UI freeze when loading oversized composer drafts** (#149):
+  - **Reduced background DOM observation overhead**: consolidated multiple page-level DOM observers into a single shared observer, removed page-wide character-data tracking, and narrowed settings navigation observation only to active settings dialog navigation panels;
+  - **Skipped composer subtree scans**: DOM mutations originating inside the message composer editor are skipped directly rather than traversed, preventing thousands of inserted draft nodes from stalling the main thread while keeping sidebar controls, workspace menus, and settings icons responsive.
+
 ## [1.10.1] - 2026-12-17
 
 - **Verified compatibility with DeepSeek Harness `0.3.0-rc.4`**:
