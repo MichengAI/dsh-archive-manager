@@ -1020,3 +1020,513 @@ test("moveSessionToWorkspace 在 0.4.0+ 无 ws.path 时读取 environments.mainD
 	assert.equal(moveRes.ok, true);
 	assert.equal(badEnvWarnings.length, 0);
 });
+
+test("0.4.0+ 单一归属回滚：目标挂接后解绑其他来源失败时先解绑目标再恢复来源", async () => {
+	// 场景 1：同目录（alreadyCwd）分支
+	const orderSame = [];
+	const makeOwnedError = (sessionId, ownerId) => {
+		const err = new Error(`cannot attach session '${sessionId}': workspace '${ownerId}' already accounts it`);
+		err.name = "WorkspaceSessionOwnedError";
+		err.code = "WORKSPACE_SESSION_OWNED";
+		err.ownerId = ownerId;
+		return err;
+	};
+	const wsDstSame = {
+		id: "ws-dst-same",
+		defaultEnvironmentId: "env-dst",
+		sessionIds: [],
+		async attachSession(id) {
+			orderSame.push(["attach", this.id, id]);
+			this.sessionIds.push(id);
+		},
+		async detachSession(id) {
+			orderSame.push(["detach", this.id, id]);
+			this.sessionIds = this.sessionIds.filter((x) => x !== id);
+		},
+	};
+	const wsSrc1Same = {
+		id: "ws-src-1",
+		defaultEnvironmentId: "env-1",
+		sessionIds: ["s-same-rb"],
+		async detachSession(id) {
+			orderSame.push(["detach", this.id, id]);
+			this.sessionIds = this.sessionIds.filter((x) => x !== id);
+		},
+		async attachSession(id) {
+			orderSame.push(["attach", this.id, id]);
+			if (wsDstSame.sessionIds.includes(id)) throw makeOwnedError(id, wsDstSame.id);
+			if (!this.sessionIds.includes(id)) this.sessionIds.push(id);
+		},
+	};
+	const wsSrc2Same = {
+		id: "ws-src-2",
+		defaultEnvironmentId: "env-2",
+		sessionIds: ["s-same-rb"],
+		async detachSession(id) {
+			orderSame.push(["detach", this.id, id]);
+			throw new Error("模拟第二个来源解绑失败");
+		},
+		async attachSession(id) {
+			orderSame.push(["attach", this.id, id]);
+			if (!this.sessionIds.includes(id)) this.sessionIds.push(id);
+		},
+	};
+	const sameHeader = { id: "s-same-rb", cwd: "D:\\shared-rb", version: 4, createdAt: 1, isSeeded: false };
+	let sameCaught;
+	try {
+		await moveSessionToWorkspace({
+			workspaceRegistry: {
+				list: () => [wsSrc1Same, wsSrc2Same, wsDstSame],
+				environments: { mainDirectory: () => "D:\\shared-rb" },
+				readSessionHeader: async () => sameHeader,
+				headers: new Map([["s-same-rb", sameHeader]]),
+			},
+			sessions: { get: () => undefined },
+			sessionPersistence: { open: async () => ({ async close() {} }) },
+		}, "s-same-rb", "ws-dst-same");
+	} catch (error) {
+		sameCaught = error;
+	}
+	assert.ok(sameCaught instanceof Error && !(sameCaught instanceof AggregateError), `预期原样抛出解绑错误，实际为: ${sameCaught}`);
+	assert.match(sameCaught.message, /模拟第二个来源解绑失败/);
+	assert.deepEqual(wsDstSame.sessionIds, []);
+	assert.deepEqual(wsSrc1Same.sessionIds, ["s-same-rb"]);
+	assert.deepEqual(wsSrc2Same.sessionIds, ["s-same-rb"]);
+	assert.ok(
+		orderSame.findIndex(([op, id]) => op === "detach" && id === "ws-dst-same") <
+		orderSame.findLastIndex(([op, id]) => op === "attach" && id === "ws-src-1"),
+		"应先解绑目标工作区，再成功重挂来源工作区",
+	);
+
+	// 场景 2：跨目录物理移动分支（同时校验索引恢复与 detach(dst) < attach(src1) 顺序）
+	const tempDir = await mkdtemp(join(tmpdir(), "dsham-rb-order-"));
+	try {
+		const srcCwd = join(tempDir, "src");
+		const dstCwd = join(tempDir, "dst");
+		const sessionId = "s-cross-rb";
+		const srcLogPath = join(tempDir, "store", "src-proj", sessionId, "session.jsonl");
+		const dstLogPath = join(tempDir, "store", "dst-proj", sessionId, "session.jsonl");
+		await mkdir(dirname(srcLogPath), { recursive: true });
+		await mkdir(srcCwd, { recursive: true });
+		await mkdir(dstCwd, { recursive: true });
+		const crossHeader = { id: sessionId, cwd: srcCwd, version: 4, createdAt: 1, isSeeded: false };
+		const origBytes = Buffer.from(JSON.stringify(crossHeader) + "\n" + JSON.stringify({ type: "message", text: "hi" }) + "\n", "utf8");
+		await writeFile(srcLogPath, origBytes);
+		const orderCross = [];
+		const sessionPathsCross = new Map([[sessionId, srcCwd]]);
+
+		const wsDstCross = {
+			id: "ws-dst-cross",
+			defaultEnvironmentId: "env-dst-cross",
+			sessionIds: [],
+			async attachSession(id) {
+				orderCross.push(["attach", this.id, id]);
+				this.sessionIds.push(id);
+			},
+			async detachSession(id) {
+				orderCross.push(["detach", this.id, id]);
+				this.sessionIds = this.sessionIds.filter((x) => x !== id);
+			},
+		};
+		const wsSrc1Cross = {
+			id: "ws-src-1-cross",
+			defaultEnvironmentId: "env-1-cross",
+			sessionIds: [sessionId],
+			async detachSession(id) {
+				orderCross.push(["detach", this.id, id]);
+				this.sessionIds = this.sessionIds.filter((x) => x !== id);
+			},
+			async attachSession(id) {
+				orderCross.push(["attach", this.id, id]);
+				if (wsDstCross.sessionIds.includes(id)) throw makeOwnedError(id, wsDstCross.id);
+				if (!this.sessionIds.includes(id)) this.sessionIds.push(id);
+			},
+		};
+		const wsSrc2Cross = {
+			id: "ws-src-2-cross",
+			defaultEnvironmentId: "env-2-cross",
+			sessionIds: [sessionId],
+			async detachSession() { throw new Error("跨目录第二个来源解绑失败"); },
+			async attachSession(id) { if (!this.sessionIds.includes(id)) this.sessionIds.push(id); },
+		};
+		const envMap = {
+			"env-dst-cross": dstCwd,
+			"env-1-cross": srcCwd,
+			"env-2-cross": srcCwd,
+		};
+		let crossCaught;
+		try {
+			await moveSessionToWorkspace({
+				workspaceRegistry: {
+					list: () => [wsSrc1Cross, wsSrc2Cross, wsDstCross],
+					environments: { mainDirectory: (envId) => envMap[envId] ?? "" },
+					readSessionHeader: async () => crossHeader,
+					headers: new Map([[sessionId, crossHeader]]),
+					sessionPaths: sessionPathsCross,
+				},
+				sessions: { get: () => undefined },
+				sessionPersistence: {
+					locate: (h) => ({ kind: "jsonl", path: h.cwd === srcCwd ? srcLogPath : dstLogPath }),
+					open: async () => ({ async close() {} }),
+				},
+			}, sessionId, "ws-dst-cross");
+		} catch (error) {
+			crossCaught = error;
+		}
+		assert.ok(crossCaught instanceof Error && !(crossCaught instanceof AggregateError), `预期原样抛出解绑错误，实际为: ${crossCaught}`);
+		assert.match(crossCaught.message, /跨目录第二个来源解绑失败/);
+		assert.deepEqual(wsDstCross.sessionIds, []);
+		assert.deepEqual(wsSrc1Cross.sessionIds, [sessionId]);
+		assert.deepEqual(wsSrc2Cross.sessionIds, [sessionId]);
+		assert.equal(sessionPathsCross.get(sessionId), srcCwd);
+		assert.ok(
+			orderCross.findIndex(([op, id]) => op === "detach" && id === "ws-dst-cross") <
+			orderCross.findLastIndex(([op, id]) => op === "attach" && id === "ws-src-1-cross"),
+			"跨目录回滚应先解绑目标工作区，再成功重挂来源工作区",
+		);
+		const restoredBytes = await readFile(srcLogPath);
+		assert.deepEqual(restoredBytes, origBytes);
+		await assert.rejects(() => stat(dstLogPath));
+	} finally {
+		await rm(tempDir, { recursive: true, force: true });
+	}
+
+	// 场景 3：保护边界 —— 若同时存在不可恢复的来源错误，不得解绑目标以免两边都丢（spy 断言未调用 detachSession）
+	let dstKeepDetachCalled = false;
+	const wsDstKeep = {
+		id: "ws-dst-keep",
+		defaultEnvironmentId: "env-dst-keep",
+		sessionIds: [],
+		async attachSession(id) { this.sessionIds.push(id); },
+		async detachSession() {
+			dstKeepDetachCalled = true;
+			throw new Error("should not detach target when another source failed");
+		},
+	};
+	const wsSrcOwned = {
+		id: "ws-src-owned",
+		defaultEnvironmentId: "env-s1",
+		sessionIds: ["s-keep"],
+		async detachSession(id) { this.sessionIds = this.sessionIds.filter((x) => x !== id); },
+		async attachSession(id) {
+			if (wsDstKeep.sessionIds.includes(id)) throw makeOwnedError(id, wsDstKeep.id);
+			this.sessionIds.push(id);
+		},
+	};
+	const wsSrcBroken = {
+		id: "ws-src-broken",
+		defaultEnvironmentId: "env-s2",
+		sessionIds: ["s-keep"],
+		async detachSession(id) { this.sessionIds = this.sessionIds.filter((x) => x !== id); },
+		async attachSession() { throw new Error("不可恢复的存储故障"); },
+	};
+	const wsSrcFail = {
+		id: "ws-src-fail",
+		defaultEnvironmentId: "env-s3",
+		sessionIds: ["s-keep"],
+		async detachSession() { throw new Error("第三个来源解绑失败"); },
+	};
+	const keepHeader = { id: "s-keep", cwd: "D:\\shared-keep", version: 4, createdAt: 1, isSeeded: false };
+	await assert.rejects(
+		() => moveSessionToWorkspace({
+			workspaceRegistry: {
+				list: () => [wsSrcOwned, wsSrcBroken, wsSrcFail, wsDstKeep],
+				environments: { mainDirectory: () => "D:\\shared-keep" },
+				readSessionHeader: async () => keepHeader,
+				headers: new Map([["s-keep", keepHeader]]),
+			},
+			sessions: { get: () => undefined },
+			sessionPersistence: { open: async () => ({ async close() {} }) },
+		}, "s-keep", "ws-dst-keep"),
+		(err) => err instanceof AggregateError
+			&& err.errors.some((e) => /不可恢复的存储故障/.test(String(e)))
+			&& err.errors.some((e) => /保留目标工作区关联以免丢失/.test(String(e))),
+	);
+	assert.equal(dstKeepDetachCalled, false, "存在不可恢复错误时不得调用目标 detachSession");
+	assert.deepEqual(wsDstKeep.sessionIds, ["s-keep"]);
+
+	// 场景 4：保护边界 —— 若目标解绑抛错或静默未移除，必须抛 AggregateError 保留原错误并明确报告未能恢复来源
+	const wsDstCantDetach = {
+		id: "ws-dst-cant-detach",
+		defaultEnvironmentId: "env-dst-cd",
+		sessionIds: [],
+		async attachSession(id) { this.sessionIds.push(id); },
+		async detachSession() { throw new Error("目标解绑失败"); },
+	};
+	const wsSrcCd1 = {
+		id: "ws-src-cd-1",
+		defaultEnvironmentId: "env-cd-1",
+		sessionIds: ["s-cd"],
+		async detachSession(id) { this.sessionIds = this.sessionIds.filter((x) => x !== id); },
+		async attachSession(id) {
+			if (wsDstCantDetach.sessionIds.includes(id)) throw makeOwnedError(id, wsDstCantDetach.id);
+			this.sessionIds.push(id);
+		},
+	};
+	const wsSrcCd2 = {
+		id: "ws-src-cd-2",
+		defaultEnvironmentId: "env-cd-2",
+		sessionIds: ["s-cd"],
+		async detachSession() { throw new Error("第二个来源解绑失败-cd"); },
+	};
+	const cdHeader = { id: "s-cd", cwd: "D:\\shared-cd", version: 4, createdAt: 1, isSeeded: false };
+	await assert.rejects(
+		() => moveSessionToWorkspace({
+			workspaceRegistry: {
+				list: () => [wsSrcCd1, wsSrcCd2, wsDstCantDetach],
+				environments: { mainDirectory: () => "D:\\shared-cd" },
+				readSessionHeader: async () => cdHeader,
+				headers: new Map([["s-cd", cdHeader]]),
+			},
+			sessions: { get: () => undefined },
+			sessionPersistence: { open: async () => ({ async close() {} }) },
+		}, "s-cd", "ws-dst-cant-detach"),
+		(err) => err instanceof AggregateError
+			&& err.errors.some((e) => /第二个来源解绑失败-cd/.test(String(e)))
+			&& err.errors.some((e) => /目标解绑失败/.test(String(e)))
+			&& err.errors.some((e) => /ws-src-cd-1/.test(String(e))),
+	);
+	assert.deepEqual(wsDstCantDetach.sessionIds, ["s-cd"]);
+
+	// 场景 5：目标 detachSession resolve 但静默未移除会话（杀死 M2）
+	const wsDstSilentDetach = {
+		id: "ws-dst-silent-detach",
+		defaultEnvironmentId: "env-dst-sd",
+		sessionIds: [],
+		async attachSession(id) { this.sessionIds.push(id); },
+		async detachSession() {},
+	};
+	const wsSrcSd1 = {
+		id: "ws-src-sd-1",
+		defaultEnvironmentId: "env-sd-1",
+		sessionIds: ["s-sd"],
+		async detachSession(id) { this.sessionIds = this.sessionIds.filter((x) => x !== id); },
+		async attachSession(id) {
+			if (wsDstSilentDetach.sessionIds.includes(id)) throw makeOwnedError(id, wsDstSilentDetach.id);
+			this.sessionIds.push(id);
+		},
+	};
+	const wsSrcSd2 = {
+		id: "ws-src-sd-2",
+		defaultEnvironmentId: "env-sd-2",
+		sessionIds: ["s-sd"],
+		async detachSession() { throw new Error("静默未移除-触发失败"); },
+	};
+	const sdHeader = { id: "s-sd", cwd: "D:\\shared-sd", version: 4, createdAt: 1, isSeeded: false };
+	await assert.rejects(
+		() => moveSessionToWorkspace({
+			workspaceRegistry: {
+				list: () => [wsSrcSd1, wsSrcSd2, wsDstSilentDetach],
+				environments: { mainDirectory: () => "D:\\shared-sd" },
+				readSessionHeader: async () => sdHeader,
+				headers: new Map([["s-sd", sdHeader]]),
+			},
+			sessions: { get: () => undefined },
+			sessionPersistence: { open: async () => ({ async close() {} }) },
+		}, "s-sd", "ws-dst-silent-detach"),
+		(err) => err instanceof AggregateError
+			&& err.errors.some((e) => /静默未移除-触发失败/.test(String(e)))
+			&& err.errors.some((e) => /目标工作区未解除会话关联/.test(String(e)))
+			&& err.errors.some((e) => /ws-src-sd-1/.test(String(e))),
+	);
+	assert.deepEqual(wsDstSilentDetach.sessionIds, ["s-sd"]);
+
+	// 场景 6：ownerId 指向无关第三工作区时不得解绑目标（杀死 M1）
+	let dstOtherOwnerDetachCalled = false;
+	const wsDstOtherOwner = {
+		id: "ws-dst-other-owner",
+		defaultEnvironmentId: "env-dst-oo",
+		sessionIds: [],
+		async attachSession(id) { this.sessionIds.push(id); },
+		async detachSession() {
+			dstOtherOwnerDetachCalled = true;
+			this.sessionIds = [];
+		},
+	};
+	const wsSrcOo1 = {
+		id: "ws-src-oo-1",
+		defaultEnvironmentId: "env-oo-1",
+		sessionIds: ["s-oo"],
+		async detachSession(id) { this.sessionIds = this.sessionIds.filter((x) => x !== id); },
+		async attachSession(id) { throw makeOwnedError(id, "ws-third-party"); },
+	};
+	const wsSrcOo2 = {
+		id: "ws-src-oo-2",
+		defaultEnvironmentId: "env-oo-2",
+		sessionIds: ["s-oo"],
+		async detachSession() { throw new Error("无关ownerId-触发失败"); },
+	};
+	const ooHeader = { id: "s-oo", cwd: "D:\\shared-oo", version: 4, createdAt: 1, isSeeded: false };
+	await assert.rejects(
+		() => moveSessionToWorkspace({
+			workspaceRegistry: {
+				list: () => [wsSrcOo1, wsSrcOo2, wsDstOtherOwner],
+				environments: { mainDirectory: () => "D:\\shared-oo" },
+				readSessionHeader: async () => ooHeader,
+				headers: new Map([["s-oo", ooHeader]]),
+			},
+			sessions: { get: () => undefined },
+			sessionPersistence: { open: async () => ({ async close() {} }) },
+		}, "s-oo", "ws-dst-other-owner"),
+		(err) => err instanceof AggregateError && err.errors.some((e) => /ws-third-party/.test(String(e))),
+	);
+	assert.equal(dstOtherOwnerDetachCalled, false, "ownerId 非目标工作区时不得解绑目标");
+	assert.deepEqual(wsDstOtherOwner.sessionIds, ["s-oo"]);
+
+	// 场景 7：targetHadSession === true 时不得因回滚解绑原本已包含会话的目标（杀死 M6）
+	let dstHadDetachCalled = false;
+	const wsDstHad = {
+		id: "ws-dst-had",
+		defaultEnvironmentId: "env-dst-had",
+		sessionIds: ["s-had"],
+		async attachSession(id) { if (!this.sessionIds.includes(id)) this.sessionIds.push(id); },
+		async detachSession() {
+			dstHadDetachCalled = true;
+			this.sessionIds = [];
+		},
+	};
+	const wsSrcHad1 = {
+		id: "ws-src-had-1",
+		defaultEnvironmentId: "env-had-1",
+		sessionIds: ["s-had"],
+		async detachSession(id) { this.sessionIds = this.sessionIds.filter((x) => x !== id); },
+		async attachSession(id) { throw makeOwnedError(id, wsDstHad.id); },
+	};
+	const wsSrcHad2 = {
+		id: "ws-src-had-2",
+		defaultEnvironmentId: "env-had-2",
+		sessionIds: ["s-had"],
+		async detachSession() { throw new Error("targetHadSession-触发失败"); },
+	};
+	const hadHeader = { id: "s-had", cwd: "D:\\shared-had", version: 4, createdAt: 1, isSeeded: false };
+	await assert.rejects(
+		() => moveSessionToWorkspace({
+			workspaceRegistry: {
+				list: () => [wsSrcHad1, wsSrcHad2, wsDstHad],
+				environments: { mainDirectory: () => "D:\\shared-had" },
+				readSessionHeader: async () => hadHeader,
+				headers: new Map([["s-had", hadHeader]]),
+			},
+			sessions: { get: () => undefined },
+			sessionPersistence: { open: async () => ({ async close() {} }) },
+		}, "s-had", "ws-dst-had"),
+		(err) => err instanceof AggregateError && err.errors.some((e) => /ws-dst-had/.test(String(e))),
+	);
+	assert.equal(dstHadDetachCalled, false, "目标原本已包含会话时不得解绑目标");
+	assert.deepEqual(wsDstHad.sessionIds, ["s-had"]);
+
+	// 场景 8：pendingSources 二次重挂 resolve 但静默未保留会话（杀死 M8）
+	const wsDstReattachSilent = {
+		id: "ws-dst-rs",
+		defaultEnvironmentId: "env-dst-rs",
+		sessionIds: [],
+		async attachSession(id) { this.sessionIds.push(id); },
+		async detachSession(id) { this.sessionIds = this.sessionIds.filter((x) => x !== id); },
+	};
+	const wsSrcRs1 = {
+		id: "ws-src-rs-1",
+		defaultEnvironmentId: "env-rs-1",
+		sessionIds: ["s-rs"],
+		async detachSession(id) { this.sessionIds = this.sessionIds.filter((x) => x !== id); },
+		async attachSession(id) {
+			if (wsDstReattachSilent.sessionIds.includes(id)) throw makeOwnedError(id, wsDstReattachSilent.id);
+			// 第二次静默 resolve 但不加入 sessionIds
+		},
+	};
+	const wsSrcRs2 = {
+		id: "ws-src-rs-2",
+		defaultEnvironmentId: "env-rs-2",
+		sessionIds: ["s-rs"],
+		async detachSession() { throw new Error("二次重挂静默未保留-触发失败"); },
+	};
+	const rsHeader = { id: "s-rs", cwd: "D:\\shared-rs", version: 4, createdAt: 1, isSeeded: false };
+	await assert.rejects(
+		() => moveSessionToWorkspace({
+			workspaceRegistry: {
+				list: () => [wsSrcRs1, wsSrcRs2, wsDstReattachSilent],
+				environments: { mainDirectory: () => "D:\\shared-rs" },
+				readSessionHeader: async () => rsHeader,
+				headers: new Map([["s-rs", rsHeader]]),
+			},
+			sessions: { get: () => undefined },
+			sessionPersistence: { open: async () => ({ async close() {} }) },
+		}, "s-rs", "ws-dst-rs"),
+		(err) => err instanceof AggregateError
+			&& err.errors.some((e) => /二次重挂静默未保留-触发失败/.test(String(e)))
+			&& err.errors.some((e) => /原工作区未恢复会话关联：ws-src-rs-1/.test(String(e))),
+	);
+	assert.deepEqual(wsDstReattachSilent.sessionIds, []);
+	assert.deepEqual(wsSrcRs1.sessionIds, []);
+
+	// 场景 9：遗留无 id 工作区遇到缺失 ownerId 的 WORKSPACE_SESSION_OWNED 时必须 fail-closed（守护 P2-2）
+	const tempDir9 = await mkdtemp(join(tmpdir(), "dsham-rb-noid-"));
+	try {
+		const srcCwd9 = join(tempDir9, "src");
+		const dstCwd9 = join(tempDir9, "dst");
+		const sessionId9 = "s-nid";
+		const srcLogPath9 = join(tempDir9, "store", "src-proj", sessionId9, "session.jsonl");
+		const dstLogPath9 = join(tempDir9, "store", "dst-proj", sessionId9, "session.jsonl");
+		await mkdir(dirname(srcLogPath9), { recursive: true });
+		await mkdir(srcCwd9, { recursive: true });
+		await mkdir(dstCwd9, { recursive: true });
+		const nidHeader = { id: sessionId9, cwd: srcCwd9, version: 4, createdAt: 1, isSeeded: false };
+		const nidBytes = Buffer.from(JSON.stringify(nidHeader) + "\n" + JSON.stringify({ type: "message", text: "hi" }) + "\n", "utf8");
+		await writeFile(srcLogPath9, nidBytes);
+
+		let dstNoIdDetachCalled = false;
+		const wsDstNoId = {
+			defaultEnvironmentId: "env-dst-nid",
+			sessionIds: [],
+			async attachSession(id) { this.sessionIds.push(id); },
+			async detachSession() {
+				dstNoIdDetachCalled = true;
+				this.sessionIds = [];
+			},
+		};
+		const wsSrcNid1 = {
+			id: "ws-src-nid-1",
+			defaultEnvironmentId: "env-nid-1",
+			sessionIds: [sessionId9],
+			async detachSession(id) { this.sessionIds = this.sessionIds.filter((x) => x !== id); },
+			async attachSession() {
+				const err = new Error("owned without ownerId");
+				err.name = "WorkspaceSessionOwnedError";
+				err.code = "WORKSPACE_SESSION_OWNED";
+				throw err;
+			},
+		};
+		const wsSrcNid2 = {
+			id: "ws-src-nid-2",
+			defaultEnvironmentId: "env-nid-2",
+			sessionIds: [sessionId9],
+			async detachSession() { throw new Error("缺失id与ownerId-触发失败"); },
+		};
+		const envMap9 = {
+			"env-dst-nid": dstCwd9,
+			"env-nid-1": srcCwd9,
+			"env-nid-2": srcCwd9,
+		};
+		await assert.rejects(
+			() => moveSessionToWorkspace({
+				workspaceRegistry: {
+					list: () => [wsDstNoId, wsSrcNid1, wsSrcNid2],
+					environments: { mainDirectory: (envId) => envMap9[envId] ?? "" },
+					readSessionHeader: async () => nidHeader,
+					headers: new Map([[sessionId9, nidHeader]]),
+				},
+				sessions: { get: () => undefined },
+				sessionPersistence: {
+					locate: (h) => ({ kind: "jsonl", path: h.cwd === srcCwd9 ? srcLogPath9 : dstLogPath9 }),
+					open: async () => ({ async close() {} }),
+				},
+			}, sessionId9, dstCwd9),
+			(err) => err instanceof AggregateError
+				&& err.errors.some((e) => /缺失id与ownerId-触发失败/.test(String(e)))
+				&& err.errors.some((e) => /owned without ownerId/.test(String(e))),
+		);
+		assert.equal(dstNoIdDetachCalled, false, "目标 id 与 ownerId 均缺失时必须 fail-closed 不得解绑目标");
+		assert.deepEqual(wsDstNoId.sessionIds, [sessionId9]);
+	} finally {
+		await rm(tempDir9, { recursive: true, force: true });
+	}
+});

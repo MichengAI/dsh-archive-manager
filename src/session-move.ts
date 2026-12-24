@@ -274,6 +274,95 @@ async function transferWorkspaceOwnership(
 	}
 }
 
+/**
+ * 回滚工作区会话归属关系：
+ * 1. 默认先恢复已解绑的来源工作区，无错后再解绑本次新增的目标关联（防止旧宿主两边都丢失）；
+ * 2. 在 0.4.0+ 单一归属约束下，若重挂来源抛 WORKSPACE_SESSION_OWNED 且 ownerId 为目标工作区，
+ *    在无其它不可恢复来源错误的前提下先解除目标关联，再重挂来源工作区。
+ */
+async function rollbackWorkspaceOwnership(
+	targetWorkspace: WorkspaceEntityLike,
+	attemptedSources: WorkspaceEntityLike[],
+	cleanSessionId: string,
+	targetAttached: boolean,
+	targetHadSession: boolean,
+	rollbackErrors: unknown[],
+): Promise<void> {
+	let targetDetached = false;
+	const tryDetachTarget = async (): Promise<boolean> => {
+		if (targetDetached || !targetAttached || targetHadSession || !rawWorkspaceSessionIds(targetWorkspace).includes(cleanSessionId)) {
+			return true;
+		}
+		try {
+			await targetWorkspace.detachSession(cleanSessionId);
+			if (rawWorkspaceSessionIds(targetWorkspace).includes(cleanSessionId)) {
+				rollbackErrors.push(new Error(`目标工作区未解除会话关联：${targetWorkspace.id}`));
+				return false;
+			}
+			targetDetached = true;
+			return true;
+		} catch (restoreError) {
+			rollbackErrors.push(restoreError);
+			return false;
+		}
+	};
+
+	const pendingSources: WorkspaceEntityLike[] = [];
+	for (const ws of attemptedSources) {
+		if (rawWorkspaceSessionIds(ws).includes(cleanSessionId)) continue;
+		try {
+			await ws.attachSession(cleanSessionId);
+			if (!rawWorkspaceSessionIds(ws).includes(cleanSessionId)) {
+				throw new Error(`原工作区未恢复会话关联：${ws.id}`);
+			}
+		} catch (restoreError) {
+			const owned = isWorkspaceSessionOwnedError(restoreError);
+			if (
+				owned.owned &&
+				typeof owned.ownerId === "string" &&
+				owned.ownerId.trim().length > 0 &&
+				owned.ownerId === targetWorkspace.id &&
+				targetAttached &&
+				!targetHadSession
+			) {
+				pendingSources.push(ws);
+				continue;
+			}
+			rollbackErrors.push(restoreError);
+		}
+	}
+
+	if (pendingSources.length > 0) {
+		// 仅在不存在其它不可恢复错误（物理恢复失败或其它来源失败）时才解绑目标，避免两边都找不到会话。
+		if (rollbackErrors.length > 0) {
+			rollbackErrors.push(new Error(`存在其它未恢复错误，保留目标工作区关联以免丢失，未能恢复原工作区：${pendingSources.map((ws) => ws.id).join(", ")}`));
+			return;
+		}
+		const detached = await tryDetachTarget();
+		if (!detached) {
+			rollbackErrors.push(new Error(`目标工作区未解绑，未能恢复原工作区关联：${pendingSources.map((ws) => ws.id).join(", ")}`));
+			return;
+		}
+		for (const ws of pendingSources) {
+			if (rawWorkspaceSessionIds(ws).includes(cleanSessionId)) continue;
+			try {
+				await ws.attachSession(cleanSessionId);
+				if (!rawWorkspaceSessionIds(ws).includes(cleanSessionId)) {
+					throw new Error(`原工作区未恢复会话关联：${ws.id}`);
+				}
+			} catch (restoreError) {
+				rollbackErrors.push(restoreError);
+			}
+		}
+		return;
+	}
+
+	// 只有来源全部恢复（或未解绑）后，才移除本次新增的目标关联，避免两边都找不到会话。
+	if (!rollbackErrors.length) {
+		await tryDetachTarget();
+	}
+}
+
 export async function moveSessionToWorkspace(
 	ctx: SessionMoveContext,
 	sessionId: string,
@@ -373,26 +462,14 @@ export async function moveSessionToWorkspace(
 		const previousInvalidPath = getInvalidSessionState(registry.invalidSessionPaths, cleanSessionId);
 		const wasMissing = registry.missingSessionPaths?.has(cleanSessionId);
 		const attemptedSources: WorkspaceEntityLike[] = [];
+		let targetAttached = false;
 		try {
-			await transferWorkspaceOwnership(targetWorkspace, sourceWorkspaces, cleanSessionId, attemptedSources, () => {});
+			await transferWorkspaceOwnership(targetWorkspace, sourceWorkspaces, cleanSessionId, attemptedSources, () => {
+				targetAttached = true;
+			});
 		} catch (error) {
 			const rollbackErrors: unknown[] = [];
-			for (const ws of attemptedSources) {
-				if (rawWorkspaceSessionIds(ws).includes(cleanSessionId)) continue;
-				try {
-					await ws.attachSession(cleanSessionId);
-					if (!rawWorkspaceSessionIds(ws).includes(cleanSessionId)) {
-						throw new Error(`原工作区未恢复会话关联：${ws.id}`);
-					}
-				} catch (restoreError) {
-					rollbackErrors.push(restoreError);
-				}
-			}
-			// 只有来源恢复后才移除本次新增的目标关联，避免两边都找不到会话。
-			if (!rollbackErrors.length && !targetHadSession && rawWorkspaceSessionIds(targetWorkspace).includes(cleanSessionId)) {
-				try { await targetWorkspace.detachSession(cleanSessionId); }
-				catch (restoreError) { rollbackErrors.push(restoreError); }
-			}
+			await rollbackWorkspaceOwnership(targetWorkspace, attemptedSources, cleanSessionId, targetAttached, targetHadSession, rollbackErrors);
 			if (rollbackErrors.length) {
 				throw new AggregateError([error, ...rollbackErrors], `移动失败，且未能完整恢复工作区关联：${String(error)}`);
 			}
@@ -544,27 +621,8 @@ export async function moveSessionToWorkspace(
 		if (!wasMissing) registry.missingSessionPaths?.delete(cleanSessionId);
 		else registry.missingSessionPaths?.add(cleanSessionId);
 
-		// 3. 恢复已解绑的来源工作区关联
-		for (const ws of attemptedSources) {
-			if (rawWorkspaceSessionIds(ws).includes(cleanSessionId)) continue;
-			try {
-				await ws.attachSession(cleanSessionId);
-				if (!rawWorkspaceSessionIds(ws).includes(cleanSessionId)) {
-					throw new Error(`原工作区未恢复会话关联：${ws.id}`);
-				}
-			} catch (restoreError) {
-				rollbackErrors.push(restoreError);
-			}
-		}
-
-		// 4. 只有来源全部恢复（或未解绑）后，才移除本次新增的目标关联，避免两边都找不到会话
-		if (!rollbackErrors.length && targetAttached && !targetHadSession && rawWorkspaceSessionIds(targetWorkspace).includes(cleanSessionId)) {
-			try {
-				await targetWorkspace.detachSession(cleanSessionId);
-			} catch (restoreError) {
-				rollbackErrors.push(restoreError);
-			}
-		}
+		// 3. 恢复已解绑的来源工作区关联，并按宿主归属约束安全移除本次新增的目标关联
+		await rollbackWorkspaceOwnership(targetWorkspace, attemptedSources, cleanSessionId, targetAttached, targetHadSession, rollbackErrors);
 
 		if (rollbackErrors.length) {
 			throw new AggregateError([error, ...rollbackErrors], `物理移动失败，且未能完整恢复工件或工作区关联：${String(error)}`);
