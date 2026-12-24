@@ -104,7 +104,8 @@ async function setupRealHost(options = {}) {
     ...(options.extraSeed ?? []),
   ];
 
-  const synthRoot = realpathSync(mkdtempSync(join(tmpdir(), "dsh-am-synth-")));
+  // 必须使用 realpathSync.native 以对齐 dsh-workspace 内部的 fs/promises.realpath（否则 Windows 8.3 短路径如 RUNNER~1 不展开会导致失配）
+  const synthRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "dsh-am-synth-")));
   const wsPath = (ws) => join(synthRoot, ws);
 
   const wsSessions = new Map([["A", []], ["B", []], ["C", []], ["D", []], ["E", []]]);
