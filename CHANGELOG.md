@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.10.4] - 2026-12-24
+
+### Compatibility
+
+- **Added compatibility with DeepSeek Harness `0.4.0-alpha.1` and `0.3.0-rc.5`**:
+  - **Expanded supported host range**: widened host compatibility from `>=0.2.2-rc.1 <0.4.0-0` to `>=0.2.2-rc.1 <0.5.0-0` while preserving full behavior on `0.2.x` and `0.3.x` hosts;
+  - **Workspace directory resolution and cross-workspace moves on `0.4.0`**: adapted workspace history recovery, Explorer folder opening, session index cleanup on delete, and cross-workspace session transfers so they work reliably after the host changed how workspace directories and single-workspace session ownership are stored;
+  - **Updated compatibility matrix and docs**: verified milestone hosts now cover `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5`, and `0.4.0-alpha.1`, with multi-language README compatibility notes updated to match.
+
 ## [1.10.3] - 2026-12-18
 
 ### Bug Fixes
