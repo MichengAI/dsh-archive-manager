@@ -620,6 +620,12 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			return { archivedWorkspaces: kept };
 		});
 	}
+	/** 内部只读快照：不修剪、不写回、不广播；读取失败直接抛错。 */
+	async archivedWorkspacesReadOnly(): Promise<ArchivedWorkspacesState> {
+		const domain = await this.archivedWorkspacesDomain();
+		const state = this.readArchivedWorkspacesRaw(domain);
+		return { archivedWorkspaces: state.archivedWorkspaces.map((entry) => ({ ...entry })) };
+	}
 	async archiveWorkspace(input: unknown): Promise<ArchivedWorkspacesState> {
 		const { workspaceId } = workspaceArchiveInputSchema.parse(input);
 		return this.enqueueOperation(async () => {
@@ -768,6 +774,12 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			if (kept.length !== state.favoriteSessionIds.length) await domain.global.set({ favoriteSessionIds: kept });
 			return { favoriteSessionIds: kept };
 		});
+	}
+	/** 内部只读快照：不修剪、不写回、不广播；收藏域损坏或读取失败直接抛错。 */
+	async favoriteSessionsReadOnly(): Promise<{ favoriteSessionIds: string[] }> {
+		const domain = await this.favoriteDomain();
+		const state = favoriteStateSchema.parse(domain.global.get());
+		return { favoriteSessionIds: [...state.favoriteSessionIds] };
 	}
 	/** 设置单条收藏，串行写入避免不同浏览器相互覆盖。 */
 	async setSessionFavorite(input: unknown) {

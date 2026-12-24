@@ -307,3 +307,45 @@ test("安装入口包装官方 create 以在重新添加目录时自动解除归
 	}
 	assert.equal(host.registry.create, originalCreate, "停用后必须还原官方 create 方法");
 });
+
+test("P2-9 回归: 安装入口按需挂载 4 个归档工具且不提供 archiveManagerV1，支持停用重启用且不重复注册", async () => {
+	const host = await mountOfficialHost();
+	const registered = new Map();
+	const agent = {
+		id: "main-session-1",
+		session: { id: "main-session-1", header: {} },
+		ctx: {
+			tools: {
+				register(def) {
+					if (registered.has(def.name)) throw new Error(`DUPLICATE:${def.name}`);
+					registered.set(def.name, def);
+					return () => { registered.delete(def.name); };
+				},
+			},
+		},
+	};
+	host.ctx.provide("agents", { get: (id) => (id === agent.id ? agent : undefined), list: () => [agent] });
+
+	const fiber1 = await host.enable();
+	await tick();
+	assert.equal(host.ctx.get("archiveManagerV1"), undefined, "不得注册跨插件私有服务 archiveManagerV1");
+	assert.deepEqual([...registered.keys()].sort(), ["archive_history", "archive_list", "archive_restore", "archive_sessions"]);
+	// 校验工具参数 JSON Schema 不含宿主不支持的关键字（P3-2）
+	for (const def of registered.values()) {
+		const serialized = JSON.stringify(def.parameters);
+		assert.equal(/"(minimum|maximum|minItems|maxItems)"/.test(serialized), false, `${def.name} 不应包含宿主不支持的 schema 约束`);
+	}
+
+	await fiber1.dispose();
+	await tick();
+	assert.equal(registered.size, 0, "停用后必须卸载全部 4 个归档工具");
+
+	// 重新启用不应重复注册或报错
+	const fiber2 = await host.enable();
+	await tick();
+	assert.equal(host.ctx.get("archiveManagerV1"), undefined);
+	assert.deepEqual([...registered.keys()].sort(), ["archive_history", "archive_list", "archive_restore", "archive_sessions"]);
+	await fiber2.dispose();
+	await tick();
+	assert.equal(registered.size, 0);
+});
