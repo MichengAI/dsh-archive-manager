@@ -797,3 +797,226 @@ test("moveSessionToWorkspace 在 0.3.0+ 无 coldSnapshot 时经 sessionData.open
 	assert.deepEqual(openCalls, [["s-v3", { mode: "read" }]]);
 	assert.equal(writeCalls.length, 1);
 });
+
+test("moveSessionToWorkspace 在 0.4.0+ 无 ws.path 时读取 environments.mainDirectory 并处理 WORKSPACE_SESSION_OWNED", async () => {
+	const order = [];
+	const ws1 = {
+		id: "ws-1",
+		defaultEnvironmentId: "env-1",
+		sessionIds: ["s-v4"],
+		async detachSession(id) {
+			order.push(["detach", "ws-1", id]);
+			this.sessionIds = this.sessionIds.filter((x) => x !== id);
+		},
+	};
+	const ws2 = {
+		id: "ws-2",
+		defaultEnvironmentId: "env-2",
+		sessionIds: [],
+		async attachSession(id) {
+			order.push(["attach", "ws-2", id]);
+			if (ws1.sessionIds.includes(id)) {
+				const err = new Error(`cannot attach session '${id}': workspace 'ws-1' already accounts it`);
+				err.name = "WorkspaceSessionOwnedError";
+				err.code = "WORKSPACE_SESSION_OWNED";
+				err.ownerId = "ws-1";
+				throw err;
+			}
+			this.sessionIds.push(id);
+		},
+	};
+	const header = { id: "s-v4", cwd: "D:\\shared-v4", version: 4, createdAt: 42, isSeeded: false };
+	const ctx = {
+		workspaceRegistry: {
+			list: () => [ws1, ws2],
+			environments: {
+				mainDirectory: (envId) => (envId === "env-1" || envId === "env-2" ? " D:\\shared-v4 " : ""),
+			},
+			readSessionHeader: async () => header,
+			headers: new Map([["s-v4", header]]),
+		},
+		sessions: { get: () => undefined },
+		sessionPersistence: { open: async () => ({ async close() {} }) },
+	};
+
+	const res = await moveSessionToWorkspace(ctx, "s-v4", "ws-2");
+	assert.equal(res.ok, true);
+	assert.equal(res.moved, true);
+	assert.equal(res.toWorkspacePath, "D:\\shared-v4");
+	assert.deepEqual(ws1.sessionIds, []);
+	assert.deepEqual(ws2.sessionIds, ["s-v4"]);
+	assert.deepEqual(order, [
+		["attach", "ws-2", "s-v4"],
+		["detach", "ws-1", "s-v4"],
+		["attach", "ws-2", "s-v4"],
+	]);
+
+	// 若 WORKSPACE_SESSION_OWNED 指向无关工作区，不得擅自解绑来源工作区
+	const ws3 = {
+		id: "ws-3",
+		defaultEnvironmentId: "env-3",
+		sessionIds: ["s-other"],
+		async detachSession() {
+			throw new Error("should not detach ws-3");
+		},
+	};
+	const ws4 = {
+		id: "ws-4",
+		defaultEnvironmentId: "env-4",
+		sessionIds: [],
+		async attachSession(id) {
+			const err = new Error(`cannot attach session '${id}': workspace 'ws-unrelated' already accounts it`);
+			err.name = "WorkspaceSessionOwnedError";
+			err.code = "WORKSPACE_SESSION_OWNED";
+			err.ownerId = "ws-unrelated";
+			throw err;
+		},
+	};
+	const otherHeader = { id: "s-other", cwd: "D:\\shared-v4", version: 4, createdAt: 42, isSeeded: false };
+	await assert.rejects(
+		() => moveSessionToWorkspace({
+			workspaceRegistry: {
+				list: () => [ws3, ws4],
+				environments: { mainDirectory: () => "D:\\shared-v4" },
+				readSessionHeader: async () => otherHeader,
+				headers: new Map([["s-other", otherHeader]]),
+			},
+			sessions: { get: () => undefined },
+			sessionPersistence: { open: async () => ({ async close() {} }) },
+		}, "s-other", "ws-4"),
+		/ws-unrelated/
+	);
+	assert.deepEqual(ws3.sessionIds, ["s-other"]);
+
+	// 若解绑来源后重试目标仍失败，必须回滚重挂来源工作区
+	const ws5 = {
+		id: "ws-5",
+		defaultEnvironmentId: "env-5",
+		sessionIds: ["s-rb"],
+		async detachSession(id) {
+			this.sessionIds = this.sessionIds.filter((x) => x !== id);
+		},
+		async attachSession(id) {
+			if (!this.sessionIds.includes(id)) this.sessionIds.push(id);
+		},
+	};
+	let ws6Calls = 0;
+	const ws6 = {
+		id: "ws-6",
+		defaultEnvironmentId: "env-6",
+		sessionIds: [],
+		async attachSession(id) {
+			ws6Calls += 1;
+			if (ws6Calls === 1) {
+				const err = new Error(`cannot attach session '${id}': workspace 'ws-5' already accounts it`);
+				err.name = "WorkspaceSessionOwnedError";
+				err.code = "WORKSPACE_SESSION_OWNED";
+				err.ownerId = "ws-5";
+				throw err;
+			}
+			throw new Error("模拟重试目标 attach 失败");
+		},
+	};
+	const rbHeader = { id: "s-rb", cwd: "D:\\shared-v4", version: 4, createdAt: 42, isSeeded: false };
+	await assert.rejects(
+		() => moveSessionToWorkspace({
+			workspaceRegistry: {
+				list: () => [ws5, ws6],
+				environments: { mainDirectory: () => "D:\\shared-v4" },
+				readSessionHeader: async () => rbHeader,
+				headers: new Map([["s-rb", rbHeader]]),
+			},
+			sessions: { get: () => undefined },
+			sessionPersistence: { open: async () => ({ async close() {} }) },
+		}, "s-rb", "ws-6"),
+		/模拟重试目标 attach 失败/
+	);
+	assert.deepEqual(ws5.sessionIds, ["s-rb"]);
+	assert.deepEqual(ws6.sessionIds, []);
+
+	// 若 environments.mainDirectory 抛错且无旧 path 字段，必须报错拒绝并记录诊断日志
+	const warnings = [];
+	await assert.rejects(
+		() => moveSessionToWorkspace({
+			workspaceRegistry: {
+				list: () => [{ id: "ws-bad", defaultEnvironmentId: "env-bad", sessionIds: [] }],
+				environments: { mainDirectory: () => { throw new Error("missing env"); } },
+				readSessionHeader: async () => rbHeader,
+			},
+			sessions: { get: () => undefined },
+			logger: { warn: (msg) => warnings.push(msg) },
+		}, "s-rb", "ws-bad"),
+		/路径不可用|path/i
+	);
+	assert.ok(warnings.some((m) => m.includes("env-bad")));
+
+	// 若 WORKSPACE_SESSION_OWNED 缺失 ownerId，必须 fail-closed 拒绝且不得解绑来源工作区
+	const wsNoOwnerSrc = {
+		id: "ws-no-owner-src",
+		defaultEnvironmentId: "env-no-owner-src",
+		sessionIds: ["s-no-owner"],
+		async detachSession() {
+			throw new Error("should not detach ws-no-owner-src");
+		},
+	};
+	const wsNoOwnerDst = {
+		id: "ws-no-owner-dst",
+		defaultEnvironmentId: "env-no-owner-dst",
+		sessionIds: [],
+		async attachSession() {
+			const err = new Error("owned without ownerId");
+			err.name = "WorkspaceSessionOwnedError";
+			err.code = "WORKSPACE_SESSION_OWNED";
+			throw err;
+		},
+	};
+	const noOwnerHeader = { id: "s-no-owner", cwd: "D:\\shared-v4", version: 4, createdAt: 42, isSeeded: false };
+	await assert.rejects(
+		() => moveSessionToWorkspace({
+			workspaceRegistry: {
+				list: () => [wsNoOwnerSrc, wsNoOwnerDst],
+				environments: { mainDirectory: () => "D:\\shared-v4" },
+				readSessionHeader: async () => noOwnerHeader,
+				headers: new Map([["s-no-owner", noOwnerHeader]]),
+			},
+			sessions: { get: () => undefined },
+			sessionPersistence: { open: async () => ({ async close() {} }) },
+		}, "s-no-owner", "ws-no-owner-dst"),
+		/owned without ownerId/
+	);
+	assert.deepEqual(wsNoOwnerSrc.sessionIds, ["s-no-owner"]);
+
+	// 按 ID 移动时，排在目标之前的无关坏环境工作区不应被反复解析与重复告警
+	const badEnvWarnings = [];
+	const wsBadBefore = {
+		id: "ws-bad-before",
+		defaultEnvironmentId: "env-bad-before",
+		sessionIds: [],
+		async detachSession() {},
+	};
+	const wsOkDst = {
+		id: "ws-ok-dst",
+		defaultEnvironmentId: "env-ok-dst",
+		sessionIds: [],
+		async attachSession(id) { this.sessionIds.push(id); },
+	};
+	const cacheHeader = { id: "s-cache", cwd: "D:\\shared-v4", version: 4, createdAt: 42, isSeeded: false };
+	const moveRes = await moveSessionToWorkspace({
+		workspaceRegistry: {
+			list: () => [wsBadBefore, wsOkDst],
+			environments: {
+				mainDirectory: (envId) => {
+					if (envId === "env-bad-before") throw new Error("bad env");
+					return "D:\\shared-v4";
+				},
+			},
+			readSessionHeader: async () => cacheHeader,
+			headers: new Map([["s-cache", cacheHeader]]),
+		},
+		sessions: { get: () => undefined },
+		sessionPersistence: { open: async () => ({ async close() {} }) },
+		logger: { warn: (msg) => badEnvWarnings.push(msg) },
+	}, "s-cache", "ws-ok-dst");
+	assert.equal(moveRes.ok, true);
+	assert.equal(badEnvWarnings.length, 0);
+});

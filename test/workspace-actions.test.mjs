@@ -139,6 +139,65 @@ test("open-in-explorer HTTP 端点：拒绝未信任请求、拒绝非法路径�
 	dispose();
 });
 
+test("open-in-explorer HTTP 端点：0.4.0+ 无 ws.path 时通过 environments.mainDirectory 放行合法路径并在异常时记录告警", async () => {
+	const { registerSettingsRoutes } = await import("../src/index.js");
+	let registeredRoute = null;
+	const warnings = [];
+	const mockWebServer = {
+		register(route) {
+			registeredRoute = route;
+			return () => { registeredRoute = null; };
+		},
+		router: { unregister() {} },
+	};
+	const mockRegistry = {
+		list: () => [
+			{ id: "ws-v4", defaultEnvironmentId: "env-v4" },
+			{ id: "ws-bad", defaultEnvironmentId: "env-bad" },
+		],
+		environments: {
+			mainDirectory(envId) {
+				if (envId === "env-v4") return " D:\\Repository\\project-v4 ";
+				throw new Error("missing env");
+			},
+		},
+	};
+	const ctx = {
+		webServer: mockWebServer,
+		get: (name) => name === "workspaceRegistry" ? mockRegistry : undefined,
+		logger: { warn: (msg) => warnings.push(msg) },
+	};
+	const dispose = registerSettingsRoutes(ctx, false);
+	const { Readable } = await import("node:stream");
+	const createReq = (body) => {
+		const stream = Readable.from([JSON.stringify(body)]);
+		stream.method = "POST";
+		stream.headers = {
+			host: "localhost",
+			"x-michengai-archive-settings": "1",
+			"sec-fetch-site": "same-origin",
+		};
+		stream.socket = { remoteAddress: "127.0.0.1" };
+		return stream;
+	};
+	let status = 0;
+	let json = null;
+	const fakeRes = {
+		writeHead(code) { status = code; },
+		end(data) { if (data) json = JSON.parse(data); },
+	};
+
+	await registeredRoute.handler(createReq({ path: "D:\\Repository\\project-v4" }), fakeRes);
+	assert.equal(status, 200);
+	assert.equal(json?.ok, true);
+	assert.ok(warnings.some((m) => m.includes("env-bad")));
+
+	await registeredRoute.handler(createReq({ path: "C:\\Windows\\System32" }), fakeRes);
+	assert.equal(status, 403);
+
+	dispose();
+});
+
 
 
 

@@ -22,6 +22,7 @@ import { symbols } from "@deepseek-ai/cordis";
 import { apply as installHost, inject as hostInject } from "./host-install.js";
 import { authorizeExplorerPath } from "./explorer-path-policy.js";
 import { revealPathInSystem } from "./native-explorer.js";
+import { resolveWorkspaceMainDirectory } from "./contracts.js";
 
 export interface PluginConfig {
 	/** 归档管理入口展示位置 */
@@ -158,8 +159,17 @@ function registerSettingsRoutes(ctx: HostContext): () => void {
 			}
 			const body = await readJsonBody(request);
 			const path = typeof body?.path === "string" ? body.path : "";
-			const registry = ctx.get("workspaceRegistry") as { list?: () => { path: string }[] } | undefined;
-			const registeredPaths: string[] = typeof registry?.list === "function" ? registry.list().map((w) => w.path) : [];
+			const registry = ctx.get("workspaceRegistry") as {
+				list?: () => { path?: string; defaultEnvironmentId?: string }[];
+				environments?: { mainDirectory?(environmentId: string): string };
+			} | undefined;
+			const registeredPaths: string[] = typeof registry?.list === "function"
+				? registry.list()
+					.map((w) => resolveWorkspaceMainDirectory(registry, w, (error, envId) => {
+						ctx.logger?.warn?.(`archive-manager: failed to resolve workspace environment "${envId}": ${String(error)}`);
+					}))
+					.filter((p): p is string => p !== undefined)
+				: [];
 			const authorizedPath = authorizeExplorerPath(path, registeredPaths);
 			if (authorizedPath === undefined) {
 				sendJson(response, 403, { ok: false, error: "仅允许打开已注册的工作区目录。" });

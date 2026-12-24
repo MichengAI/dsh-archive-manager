@@ -10,30 +10,38 @@ import { apply, inject } from "../lib/host-install.js";
 import { ArchiveWorkspaceRegistry, installArchiveWorkspace } from "../src/workspace.ts";
 
 function domain() {
-	const records = new Map();
 	const state = {
 		initialized: true,
 		workspaceIds: [],
 		archivedSessionIds: [],
 		pinnedSessionIds: [],
 	};
-	const table = {
-		get size() { return records.size; },
-		get: (id) => records.get(id),
-		has: (id) => records.has(id),
-		entries: () => records.entries(),
-		keys: () => records.keys(),
-		values: () => records.values(),
-		put: async (id, value) => { records.set(id, value); },
-		delete: async (id) => records.delete(id),
-		update: async (id, change) => {
-			const next = change(records.get(id));
-			records.set(id, next);
-			return next;
-		},
+	const tables = new Map();
+	const getTable = (name = "workspaces") => {
+		let table = tables.get(name);
+		if (!table) {
+			const records = new Map();
+			table = {
+				get size() { return records.size; },
+				get: (id) => records.get(id),
+				has: (id) => records.has(id),
+				entries: () => records.entries(),
+				keys: () => records.keys(),
+				values: () => records.values(),
+				put: async (id, value) => { records.set(id, value); },
+				delete: async (id) => records.delete(id),
+				update: async (id, change) => {
+					const next = change(records.get(id));
+					records.set(id, next);
+					return next;
+				},
+			};
+			tables.set(name, table);
+		}
+		return table;
 	};
 	return {
-		table: () => table,
+		table: getTable,
 		global: { get: () => state, set: async (next) => Object.assign(state, next) },
 		close() {},
 	};

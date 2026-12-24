@@ -60,3 +60,55 @@ export function errorMessage(error: unknown): string {
 export function errorCode(error: unknown): unknown {
   return error && typeof error === "object" && "code" in error ? error.code : undefined;
 }
+
+export interface WorkspaceDirectoryLike {
+  path?: unknown;
+  defaultEnvironmentId?: unknown;
+  record?: { path?: unknown; defaultEnvironmentId?: unknown };
+}
+
+export interface WorkspaceDirectoryRegistryLike {
+  environments?: {
+    mainDirectory?(environmentId: string): unknown;
+  };
+}
+
+/**
+ * 双代兼容解析工作区主目录：
+ * 0.4.0+ 工作区实体与记录移除 `path`，优先读取 `environments.mainDirectory(defaultEnvironmentId)`；
+ * 旧宿主或环境读取异常时记录诊断并回退至 `workspace.path`（或 `record.path`）。
+ */
+export function resolveWorkspaceMainDirectory(
+  registry: WorkspaceDirectoryRegistryLike | undefined,
+  workspace: WorkspaceDirectoryLike | undefined,
+  onError?: (error: unknown, environmentId: string) => void,
+): string | undefined {
+  if (!workspace || typeof workspace !== "object") return undefined;
+  const rawEnvId = typeof workspace.defaultEnvironmentId === "string"
+    ? workspace.defaultEnvironmentId
+    : typeof workspace.record?.defaultEnvironmentId === "string"
+      ? workspace.record.defaultEnvironmentId
+      : undefined;
+  const envId = rawEnvId !== undefined ? rawEnvId.trim() : "";
+  if (envId.length > 0 && typeof registry?.environments?.mainDirectory === "function") {
+    try {
+      const resolved = registry.environments.mainDirectory(envId);
+      if (typeof resolved === "string") {
+        const trimmed = resolved.trim();
+        if (trimmed.length > 0) return trimmed;
+      }
+    } catch (error) {
+      onError?.(error, envId);
+    }
+  }
+  const legacyPath = typeof workspace.path === "string"
+    ? workspace.path
+    : typeof workspace.record?.path === "string"
+      ? workspace.record.path
+      : undefined;
+  if (legacyPath !== undefined) {
+    const trimmed = legacyPath.trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  return undefined;
+}

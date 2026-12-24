@@ -194,7 +194,10 @@ for (const archiveFirst of [false, true]) test(`官方选择器和导航保持�
 		subagentAddress() {},
 		refreshSubagents() {}
 	});
-	root.provide("workspaces", { list: source({ phase: "ready", items: [{ workspaceId: "w1", path: "C:\\project", sessionIds: [] }], archivedSessionIds: [] }) });
+	root.provide("workspaces", {
+		list: source({ phase: "ready", items: [{ workspaceId: "w1", defaultEnvironmentId: "env1", path: "C:\\project", sessionIds: [] }], archivedSessionIds: [] }),
+		environments: source([{ environmentId: "env1", resources: [{ kind: "dir", path: "C:\\project" }], createdAt: "", updatedAt: "" }]),
+	});
 	root.provide("remote", { $mount: async () => () => {} });
 	root.provide("remote.directoryPicker", {});
 	root.provide("connection", {});

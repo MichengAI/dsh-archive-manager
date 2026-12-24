@@ -7,7 +7,7 @@ import { symbols } from "@deepseek-ai/cordis";
 import type { Domain, DomainGlobalSpec } from "@deepseek-ai/dsh-storage-domain";
 import type { TypertContribution } from "@deepseek-ai/dsh-typert-registry";
 import type { Header, HostContext, PersistenceCompat, SessionDataCompat, WorkspaceConstructor } from "./host-compat.js";
-import { record, errorMessage, errorCode } from "./contracts.js";
+import { record, errorMessage, errorCode, resolveWorkspaceMainDirectory } from "./contracts.js";
 import type { Schema } from "./contracts.js";
 import type { TypertGatewayBinding } from "@deepseek-ai/dsh-typert-protocol";
 type BatchTarget = { scope: "all" | "ungrouped" } | { scope: "workspace"; workspaceId: string } | { scope: "sessions"; sessionIds: string[] };
@@ -1263,9 +1263,10 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	}
 	/** 物理删除成功后移除父类的会话头部和路径索引。 */
 	forgetIndexedSession(sessionId: string) {
-		this.headers.delete(sessionId);
-		this.sessionPaths.delete(sessionId);
-		this.invalidSessionPaths.delete(sessionId);
+		this.headers?.delete(sessionId);
+		this.sessionPaths?.delete(sessionId);
+		this.invalidSessionPaths?.delete(sessionId);
+		this.missingSessionPaths?.delete(sessionId);
 	}
 	/** 官方 JSONL 已知布局清理会话专属目录；其他后端只删除定位到的工件。 */
 	async removeTranscriptDirectory(sessionId: string) {
@@ -1740,11 +1741,14 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		let existingWorkspaceId: string | undefined;
 		for (const workspaceId of state.workspaceIds) {
 			const ws = table.get(workspaceId);
-			if (ws === void 0 || typeof ws.path !== "string" || ws.path.length === 0) continue;
-			const wsLex = normalizeKey(ws.path);
+			const wsPath = resolveWorkspaceMainDirectory(this, ws, (error, envId) => {
+				this.ctx.logger?.warn?.(`archive-manager: failed to resolve workspace "${workspaceId}" environment "${envId}": ${String(error)}`);
+			});
+			if (wsPath === undefined) continue;
+			const wsLex = normalizeKey(wsPath);
 			let wsCan = wsLex;
 			try {
-				wsCan = normalizeKey(await realpath(ws.path));
+				wsCan = normalizeKey(await realpath(wsPath));
 			} catch {
 				// 保留词法路径
 			}
@@ -1851,16 +1855,20 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			const ws = table.get(workspaceId);
 			if (ws === void 0) continue;
 			for (const sessionId of ws.sessionIds) accountedSessionIds.add(sessionId);
-			if (typeof ws.path === "string" && ws.path.length > 0) {
-				const lexKey = lexicalNormalizePath(ws.path);
-				const resolved = await resolvePath(ws.path, pathCache);
+			const wsPath = resolveWorkspaceMainDirectory(this, ws, (error, envId) => {
+				this.ctx.logger?.warn?.(`archive-manager: failed to resolve workspace "${workspaceId}" environment "${envId}": ${String(error)}`);
+			});
+			if (wsPath !== undefined) {
+				const lexKey = lexicalNormalizePath(wsPath);
+				const resolved = await resolvePath(wsPath, pathCache);
 				const meta = {
 					workspaceId,
 					path: resolved.displayPath,
 					title: (typeof ws.title === "string" && ws.title.length > 0 ? ws.title : basename(resolved.displayPath)) || resolved.displayPath,
 				};
-				registeredByKey.set(lexKey, meta);
-				registeredByKey.set(resolved.canonicalKey, meta);
+				// 与 restoreWorkspaceHistory 及宿主首个匹配语义一致，多个工作区共享主目录时保留注册表顺序首个。
+				if (!registeredByKey.has(lexKey)) registeredByKey.set(lexKey, meta);
+				if (!registeredByKey.has(resolved.canonicalKey)) registeredByKey.set(resolved.canonicalKey, meta);
 			}
 		}
 

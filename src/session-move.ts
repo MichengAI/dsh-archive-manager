@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, normalize, resolve } from "node:path";
 import zlib from "node:zlib";
 import { withReleasedSession } from "./session-lifecycle.js";
+import { resolveWorkspaceMainDirectory } from "./contracts.js";
 
 const ZSTD_MAGIC = 0xfd2fb528;
 const CHECKSUM_OPTS = { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } };
@@ -20,7 +21,8 @@ export interface SessionMoveResult {
 export interface WorkspaceEntityLike {
 	id: string;
 	title?: string;
-	path: string;
+	path?: string;
+	defaultEnvironmentId?: string;
 	sessionIds: string[];
 	attachSession(sessionId: string): Promise<void>;
 	detachSession(sessionId: string): Promise<void>;
@@ -29,6 +31,7 @@ export interface WorkspaceEntityLike {
 export interface SessionMoveContext {
 	workspaceRegistry?: {
 		list(): WorkspaceEntityLike[];
+		environments?: { mainDirectory?(environmentId: string): string };
 		readSessionHeader?(id: string): Promise<{ id?: string; cwd?: string; origin?: string; version?: number } | undefined>;
 		sessionPaths?: Map<string, string>;
 		headers?: Map<string, unknown>;
@@ -226,6 +229,51 @@ export function rewriteSessionArtifactCwd(sourceBuffer: Buffer, targetCwd: strin
  * 安全跨工作区会话迁移核心流程。
  * 包含生命周期准入检查、影子写入、回读校验、原子切换、工作区记账同步与冷缓存自愈。
  */
+function isWorkspaceSessionOwnedError(error: unknown): { owned: boolean; ownerId?: string } {
+	if (!error || typeof error !== "object") return { owned: false };
+	const code = "code" in error ? error.code : undefined;
+	const name = "name" in error ? error.name : undefined;
+	if (code === "WORKSPACE_SESSION_OWNED" || name === "WorkspaceSessionOwnedError") {
+		const ownerId = "ownerId" in error && typeof error.ownerId === "string" ? error.ownerId : undefined;
+		return { owned: true, ownerId };
+	}
+	return { owned: false };
+}
+
+async function transferWorkspaceOwnership(
+	targetWorkspace: WorkspaceEntityLike,
+	sourceWorkspaces: WorkspaceEntityLike[],
+	cleanSessionId: string,
+	attemptedSources: WorkspaceEntityLike[],
+	onTargetAttached: () => void,
+): Promise<void> {
+	try {
+		// 优先挂接目标工作区，再解除来源工作区关联（0.2.x/0.3.x 兼容：目标失败时来源不受损）。
+		await targetWorkspace.attachSession(cleanSessionId);
+	} catch (error) {
+		const owned = isWorkspaceSessionOwnedError(error);
+		if (!owned.owned || sourceWorkspaces.length === 0) throw error;
+		if (!owned.ownerId || !sourceWorkspaces.some((ws) => ws.id === owned.ownerId)) {
+			throw error;
+		}
+		// 0.4.0+ 单一归属约束拒绝在仍被来源工作区占有时直接挂接；先解绑来源再挂接目标，异常由调用方 catch 统一回滚。
+		for (const ws of sourceWorkspaces) {
+			attemptedSources.push(ws);
+			await ws.detachSession(cleanSessionId);
+		}
+		await targetWorkspace.attachSession(cleanSessionId);
+	}
+	if (!rawWorkspaceSessionIds(targetWorkspace).includes(cleanSessionId)) {
+		throw new Error("目标工作区未保留会话关联，已取消移动。");
+	}
+	onTargetAttached();
+	for (const ws of sourceWorkspaces) {
+		if (attemptedSources.includes(ws)) continue;
+		attemptedSources.push(ws);
+		await ws.detachSession(cleanSessionId);
+	}
+}
+
 export async function moveSessionToWorkspace(
 	ctx: SessionMoveContext,
 	sessionId: string,
@@ -244,11 +292,25 @@ export async function moveSessionToWorkspace(
 	if (!registry || typeof registry.list !== "function") {
 		throw new Error("工作区注册表服务不可用");
 	}
-	const targetWorkspace = registry.list().find((w) => w.id === cleanTargetWsId || (w as { workspaceId?: string }).workspaceId === cleanTargetWsId || w.path === cleanTargetWsId);
+	const wsPathCache = new Map<WorkspaceEntityLike, string | undefined>();
+	const resolveWsPath = (ws: WorkspaceEntityLike): string | undefined => {
+		if (wsPathCache.has(ws)) return wsPathCache.get(ws);
+		const resolved = resolveWorkspaceMainDirectory(registry, ws, (error, envId) => {
+			ctx.logger?.warn?.(`archive-manager: 无法解析工作区 "${ws.id}" 的环境主目录 "${envId}": ${String(error)}`);
+		});
+		wsPathCache.set(ws, resolved);
+		return resolved;
+	};
+	const workspaceList = registry.list();
+	const targetWorkspace = workspaceList.find((w) => w.id === cleanTargetWsId || (w as { workspaceId?: string }).workspaceId === cleanTargetWsId)
+		?? workspaceList.find((w) => resolveWsPath(w) === cleanTargetWsId);
 	if (!targetWorkspace) {
 		throw new Error(`目标工作区不存在: ${cleanTargetWsId}`);
 	}
-	const targetPath = targetWorkspace.path ?? (targetWorkspace as unknown as { record?: { path?: string } }).record?.path;
+	const targetPath = resolveWsPath(targetWorkspace);
+	if (!targetPath) {
+		throw new Error(`目标工作区路径不可用: ${cleanTargetWsId}`);
+	}
 
 	// 1. 活跃状态检查
 	const liveSession = ctx.sessions?.get?.(cleanSessionId);
@@ -294,12 +356,13 @@ export async function moveSessionToWorkspace(
 
 	const currentNormalizedCwd = normalizePath(header.cwd);
 	const targetNormalizedCwd = normalizePath(targetPath);
-	const targetNorm = normalizePath(targetWorkspace.path);
+	const targetNorm = targetNormalizedCwd;
 
 	// 提前记录原先包含该会话的工作区列表（必须在预热修改 headers 之前捕获，因为 ws.sessionIds 会根据 candidateMatches(cwd) 动态过滤）
 	const sourceWorkspaces = registry.list().filter((ws) => {
-		const wsNorm = normalizePath(ws.path);
-		const isOther = (ws.id && targetWorkspace.id) ? ws.id !== targetWorkspace.id : wsNorm !== targetNorm;
+		const isOther = (ws.id && targetWorkspace.id)
+			? ws.id !== targetWorkspace.id
+			: normalizePath(resolveWsPath(ws)) !== targetNorm;
 		return isOther && rawWorkspaceSessionIds(ws).includes(cleanSessionId);
 	});
 
@@ -311,15 +374,7 @@ export async function moveSessionToWorkspace(
 		const wasMissing = registry.missingSessionPaths?.has(cleanSessionId);
 		const attemptedSources: WorkspaceEntityLike[] = [];
 		try {
-			// 先确认目标已接收，避免目标写入失败时原工作区已移除会话。
-			await targetWorkspace.attachSession(cleanSessionId);
-			if (!rawWorkspaceSessionIds(targetWorkspace).includes(cleanSessionId)) {
-				throw new Error("目标工作区未保留会话关联，已取消移动。");
-			}
-			for (const ws of sourceWorkspaces) {
-				attemptedSources.push(ws);
-				await ws.detachSession(cleanSessionId);
-			}
+			await transferWorkspaceOwnership(targetWorkspace, sourceWorkspaces, cleanSessionId, attemptedSources, () => {});
 		} catch (error) {
 			const rollbackErrors: unknown[] = [];
 			for (const ws of attemptedSources) {
@@ -458,18 +513,10 @@ export async function moveSessionToWorkspace(
 		registry.invalidSessionPaths?.delete(cleanSessionId);
 
 		// e. 宿主记账同步
-		// 优先挂接目标工作区，再解除来源工作区关联。
-		// 即使来源移除失败，会话也已进入目标工作区；反之若先解绑来源再挂接目标，一旦目标挂接失败会导致两边都丢失。
-		await targetWorkspace.attachSession(cleanSessionId);
-		if (!rawWorkspaceSessionIds(targetWorkspace).includes(cleanSessionId)) {
-			throw new Error("目标工作区未保留会话关联，已取消移动。");
-		}
-		targetAttached = true;
-
-		for (const ws of sourceWorkspaces) {
-			attemptedSources.push(ws);
-			await ws.detachSession(cleanSessionId);
-		}
+		// 优先挂接目标工作区，再解除来源工作区关联；0.4.0+ 触发 WORKSPACE_SESSION_OWNED 时先解绑来源再挂接目标。
+		await transferWorkspaceOwnership(targetWorkspace, sourceWorkspaces, cleanSessionId, attemptedSources, () => {
+			targetAttached = true;
+		});
 
 		await refreshMovedSessionCache(ctx, cleanSessionId, targetHeader);
 	} catch (error) {

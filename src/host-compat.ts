@@ -7,7 +7,11 @@ import type { TypertContribution } from "@deepseek-ai/dsh-typert-registry";
 
 /** 旧宿主使用普通字符串 ID；只在经现有 schema 校验的兼容边界消除新版本品牌。 */
 export type Header = Omit<SessionHeader, "id"> & { id: string; header?: Header };
-export type WorkspaceRow = Omit<WorkspaceRecord, "sessionIds"> & { sessionIds: string[] };
+export type WorkspaceRow = Omit<WorkspaceRecord, "sessionIds"> & {
+  sessionIds: string[];
+  path?: string;
+  defaultEnvironmentId?: string;
+};
 export type WorkspaceState = Omit<WorkspaceDomainState, "workspaceIds" | "archivedSessionIds" | "pinnedSessionIds"> & { workspaceIds: string[]; archivedSessionIds: string[]; pinnedSessionIds: string[] };
 export interface StoredSource { meta: Header; events: SessionEvent[]; inheritedEventCount?: number }
 export interface PersistenceCompat {
@@ -76,18 +80,19 @@ export interface HostContext extends Omit<Context, "get" | "sessionPersistence" 
   emit(event: "api-session/removed", sessionId: string): void;
 }
 /** 已有插件使用的上游内部扩展点；集中声明并由宿主版本矩阵保护。 */
-export interface WorkspaceCompat extends Omit<WorkspaceRegistry, "archiveSession" | "unarchiveSession"> {
+export interface WorkspaceCompat extends Omit<WorkspaceRegistry, "archiveSession" | "unarchiveSession" | "environments"> {
   ctx: HostContext;
   host: { sessionPath?(id: string): string | undefined; candidateMatches?(id: string, path: string): boolean };
-  headers: Map<string, Header>; sessionPaths: Map<string, string>; missingSessionPaths?: Set<string>; invalidSessionPaths: Set<string> | Map<string, string>;
+  headers: Map<string, Header>; sessionPaths?: Map<string, string>; missingSessionPaths?: Set<string>; invalidSessionPaths?: Set<string> | Map<string, string>;
   entities: Map<string, { record: WorkspaceRow; attachSession(id: string): Promise<unknown> }>;
+  environments?: { mainDirectory?(environmentId: string): string };
   requireTable(): KvTable<string, WorkspaceRow>;
   requireState(): WorkspaceState;
   setState(state: WorkspaceState): Promise<void>;
   enqueueOperation<T>(operation: () => Promise<T>): Promise<T>;
   readSessionHeader(id: string): Promise<Header>;
   sessionKnown(id: string): Promise<boolean>;
-  indexHeader(header: Header): Promise<void>;
+  indexHeader?(header: Header): Promise<void>;
   indexHeaders(items: Header[]): Promise<void>;
   listStoredHeaders(): Promise<Header[]>;
 }

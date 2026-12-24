@@ -165,7 +165,7 @@ function buildRoot({
 		archivedSessionIds: [...archived],
 		pinnedSessionIds: [],
 	};
-	const domain = new FakeDomain({ workspaces: table }, global);
+	const domain = new FakeDomain({ workspaces: table, environments: new FakeTable() }, global);
 	const persistence = {
 		headers: [...canonicalHeaders],
 		list: async () => persistence.headers.map((header) => ({ header })),
@@ -438,7 +438,8 @@ test("官方改工作区时丢掉没有路径索引的归档成员", async () =>
 	});
 	const registry = await mountWorkspaceRegistry(env);
 	await registry.archiveSession(s1);
-	registry.sessionPaths.delete(s1);
+	if (registry.sessionPaths) registry.sessionPaths.delete(s1);
+	else registry.headers.delete(s1);
 	await registry.get(A).setTitle("proj-a-renamed");
 	assert.deepEqual(env.table.get(A).sessionIds, [s2]);
 });
@@ -1503,11 +1504,19 @@ test("批量删除只为级联预取一次存储列举并清除已删索引", as
 			.filter((item) => existsSync(env.located.get(item.id)))
 			.map((header) => ({ header }));
 	};
-	const originalIndex = registry.indexHeader.bind(registry);
-	registry.indexHeader = async (header) => {
-		indexedDuring.push(header.id);
-		return originalIndex(header);
-	};
+	if (typeof registry.indexHeader === "function") {
+		const originalIndex = registry.indexHeader.bind(registry);
+		registry.indexHeader = async (header) => {
+			indexedDuring.push(header.id);
+			return originalIndex(header);
+		};
+	} else if (typeof registry.indexHeaders === "function") {
+		const originalIndexHeaders = registry.indexHeaders.bind(registry);
+		registry.indexHeaders = (headers) => {
+			for (const h of headers) indexedDuring.push(h.id);
+			return originalIndexHeaders(headers);
+		};
+	}
 
 	const result = await registry.deleteArchivedSessions({ scope: "all" });
 	assert.deepEqual(result.deletedSessionIds, [s1, s2, s3]);
@@ -2832,4 +2841,57 @@ test("diagnoseReattachableWorkspaces 与 restoreWorkspaceHistory 支持新建恢
 	assert.deepEqual(resPartial.restoredSessionIds, [sFailVis1]);
 	assert.deepEqual(resPartial.skippedSessionIds, [sFailHidden]);
 	assert.deepEqual(resPartial.failedSessionIds, [sFailVis2]);
+});
+
+test("工作区主目录解析与索引清理：0.4.0-alpha.1 v3 记录无 path、缺失 sessionPaths/invalidSessionPaths 时仍正常恢复历史与清理索引", async () => {
+	const dir = "D:\\\\v4-env-proj";
+	const s1 = SID(701);
+	const A = "ws-v4-a";
+	const env = buildRoot({
+		headers: [header(s1, dir, { createdAt: 100 })],
+		workspaces: { [A]: workspace(dir, []) },
+	});
+	const realDir = env.persistence.headers.find((h) => h.id === s1).cwd;
+	const registry = await mountWorkspaceRegistry(env);
+	if (typeof registry.environments?.mainDirectory === "function") {
+		const row = env.table.get(A);
+		assert.equal("path" in row, false, "0.4.0+ 启动重写后工作区记录不应再包含 path");
+		assert.ok(typeof row.defaultEnvironmentId === "string" && row.defaultEnvironmentId.length > 0);
+	}
+	// 确认已移除 path 的 v3 记录在 environments.mainDirectory 下正常参与恢复
+	const res = await registry.restoreWorkspaceHistory({ cwd: realDir });
+	assert.equal(res.created, false);
+	assert.equal(res.workspaceId, A);
+	assert.deepEqual(res.restoredSessionIds, [s1]);
+	// 确认 forgetIndexedSession 在 sessionPaths / invalidSessionPaths 缺失时不抛错
+	registry.sessionPaths = undefined;
+	registry.invalidSessionPaths = undefined;
+	registry.missingSessionPaths = undefined;
+	assert.doesNotThrow(() => registry.forgetIndexedSession(s1));
+});
+
+test("多工作区共享同一主目录时 restoreWorkspaceHistory 与 collectWorkspaceHistoryGroups 保持选取首个工作区", async (t) => {
+	const wsVersion = require("@deepseek-ai/dsh-workspace/package.json").version;
+	const [maj, min] = wsVersion.split(".").map((part) => Number.parseInt(part, 10));
+	if (maj === 0 && min < 4) {
+		t.skip(`DSH ${wsVersion} 禁止多工作区共享同一主目录`);
+		return;
+	}
+	const dir = "D:\\\\shared-multi-ws";
+	const s1 = SID(702);
+	const A = "ws-shared-1";
+	const B = "ws-shared-2";
+	const env = buildRoot({
+		headers: [header(s1, dir, { createdAt: 200 })],
+		workspaces: {
+			[A]: workspace(dir, []),
+			[B]: workspace(dir, []),
+		},
+	});
+	const realDir = env.persistence.headers.find((h) => h.id === s1).cwd;
+	const registry = await mountWorkspaceRegistry(env);
+	const res = await registry.restoreWorkspaceHistory({ cwd: realDir });
+	assert.equal(res.created, false);
+	assert.equal(res.workspaceId, A);
+	assert.deepEqual(res.restoredSessionIds, [s1]);
 });
