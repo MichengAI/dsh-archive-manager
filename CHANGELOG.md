@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.11.0] - 2026-12-25
+
+### Features
+
+- **Added safe session archiving for natural language chats and scheduled tasks** (#152):
+  - **Four built-in agent tools**: Added `archive_list` (list workspaces, sessions, or idle candidates), `archive_sessions` (archive from a preview plan), `archive_history` (inspect past tool or scheduled batches), and `archive_restore` (preview and restore by batch or session). Works directly in normal chats and with the scheduled tasks plugin via natural language prompts without modifying the automation plugin, allowing different idle thresholds per workspace (for example, 7 days for workspace A and 30 days for workspace B).
+  - **Built-in safety protections**: Automatically skips favorited, pinned, open, running, awaiting-interaction, active-subagent, cooling-down, and automation sessions. Never force-stops active work or permanently deletes conversations, and conservatively skips sessions whose recent activity cannot be confirmed.
+  - **Aligned with native DSH permissions**: Read-only sessions can query and preview without writing; workspace-write sessions are limited to their own workspace and prompt for native approval before archiving or restoring (and do nothing when unattended approval is denied); Full access sessions can target any visible workspace explicitly and run directly for scheduled tasks granted Full access.
+  - **Batch history and recovery**: Every chat or scheduled archive run records its source and outcome so restorable sessions can be inspected and restored by batch. Restored sessions enter a 24-hour cooldown to avoid being immediately re-archived. If a batch stops early because protection data cannot be read, run a new preview to create a fresh plan.
+
+### Bug Fixes
+
+- **Fixed rollback when cross-workspace session moves fail on DSH `0.4.0+`** (#151): Detaches the session from the target workspace before reattaching it to its original workspace when rolling back a failed move under DSH `0.4.0+` single-workspace ownership rules, preventing rollback failures while keeping legacy host rollback behavior intact.
+
 ## [1.10.4] - 2026-12-24
 
 ### Compatibility
