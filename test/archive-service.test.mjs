@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Context } from "@deepseek-ai/cordis";
 import { WorkspaceRegistry } from "@deepseek-ai/dsh-workspace";
 import { SessionId } from "@deepseek-ai/dsh-session";
@@ -101,6 +104,9 @@ async function setupRealHost(options = {}) {
     ...(options.extraSeed ?? []),
   ];
 
+  const synthRoot = realpathSync(mkdtempSync(join(tmpdir(), "dsh-am-synth-")));
+  const wsPath = (ws) => join(synthRoot, ws);
+
   const wsSessions = new Map([["A", []], ["B", []], ["C", []], ["D", []], ["E", []]]);
   for (const s of seed) {
     const lastPromptAt = AS_OF - s.ageDays * DAY_MS + (s.msAdjust ?? 0);
@@ -108,7 +114,7 @@ async function setupRealHost(options = {}) {
       id: s.id,
       createdAt: lastPromptAt - 1000,
       ...(s.updatedAt !== undefined ? { updatedAt: s.updatedAt } : {}),
-      cwd: `C:/synth/${s.ws}`,
+      cwd: wsPath(s.ws),
       ...(s.origin ? { origin: s.origin } : {}),
     });
     if (!s.noMeta) {
@@ -149,14 +155,15 @@ async function setupRealHost(options = {}) {
   const envTable = wsDomain.table("environments");
   const seededAt = new Date(AS_OF - 200 * DAY_MS).toISOString();
   for (const [id, sessionIds] of wsSessions) {
+    mkdirSync(wsPath(id), { recursive: true });
     await envTable.put(`env-${id}`, {
-      resources: [{ kind: "dir", path: `C:/synth/${id}` }],
+      resources: [{ kind: "dir", path: wsPath(id) }],
       createdAt: seededAt,
       updatedAt: seededAt,
     });
     await wsTable.put(id, {
       title: `Workspace ${id}`,
-      path: `C:/synth/${id}`,
+      path: wsPath(id),
       defaultEnvironmentId: `env-${id}`,
       sessionIds,
       createdAt: seededAt,
@@ -266,6 +273,7 @@ async function setupRealHost(options = {}) {
       await service.dispose();
       uninstall2();
       await ctx2.fiber.dispose();
+      rmSync(synthRoot, { recursive: true, force: true });
     },
   };
 }
