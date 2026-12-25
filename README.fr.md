@@ -101,6 +101,7 @@ Ouvrez **Barre latérale → Plugins → `Archive Manager`** pour configurer :
   - **Tout afficher (`all`)** (Défaut) : Affiche l'étoile au survol et sur les sessions favorites.
   - **Favoris uniquement (`favorites`)** : Affiche l'étoile uniquement sur les sessions favorites ; masque l'étoile au survol sur les autres lignes.
   - **Tout masquer (`none`)** : Masque les étoiles sur les lignes de la barre latérale (vous pouvez toujours gérer les favoris via le menu contextuel et filtrer avec **Favoris uniquement**).
+- **Activer les outils d'archivage dans le chat (`archiveToolsEnabled`)** (Défaut : activé) : Contrôle le montage de `archive_list`, `archive_sessions`, `archive_history` et `archive_restore` dans les chats. Désactivez pour les décharger immédiatement et économiser le contexte sans affecter les actions manuelles du panneau.
 
 ## Guide d'utilisation
 

@@ -73,7 +73,7 @@ test('Issue 111: 侧栏收藏星标三档模式与真实 dsh-settings 集成（�
     const desc = descriptors.find((row) => row.ns === ARCHIVE_MANAGER_SETTINGS_NAMESPACE)
     assert.ok(desc, 'dsh-settings 必须投影出 ui-workspace-archive-manager 表单')
     assert.equal(desc.autoGenerate, false, '已声明 auto: false')
-    assert.deepEqual(desc.value, { entryLocation: 'settings', sidebarFavoriteStar: 'all' }, '方案 B 使用原生默认值，不迁移旧 JSON')
+    assert.deepEqual(desc.value, { entryLocation: 'settings', sidebarFavoriteStar: 'all', archiveToolsEnabled: true }, '方案 B 使用原生默认值，不迁移旧 JSON')
 
     await settingsService.mutate(ARCHIVE_MANAGER_SETTINGS_NAMESPACE, [
       { op: 'set', path: ['sidebarFavoriteStar'], value: 'favorites' },
@@ -81,7 +81,7 @@ test('Issue 111: 侧栏收藏星标三档模式与真实 dsh-settings 集成（�
     ], desc.revision)
 
     const updated = settingsService.describe().find((row) => row.ns === ARCHIVE_MANAGER_SETTINGS_NAMESPACE)
-    assert.deepEqual(updated.value, { entryLocation: 'both', sidebarFavoriteStar: 'favorites' })
+    assert.deepEqual(updated.value, { entryLocation: 'both', sidebarFavoriteStar: 'favorites', archiveToolsEnabled: true })
     assert.equal(await readFile(legacyPath, 'utf8'), legacyContent, '旧 settings.json 原样保留且未被修改')
 
     await assert.rejects(

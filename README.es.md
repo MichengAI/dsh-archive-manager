@@ -101,6 +101,7 @@ Abra **Barra lateral → Plugins → `Archive Manager`** para ajustar:
   - **Mostrar todo (`all`)** (Predeterminado): Muestra la estrella en las filas de sesión al pasar el cursor o cuando son favoritas.
   - **Solo favoritos (`favorites`)**: Muestra la estrella fija solo en sesiones favoritas; oculta la estrella al pasar el cursor en las demás.
   - **Ocultar todo (`none`)**: Oculta las estrellas en la barra lateral (puede seguir marcando favoritos desde el menú contextual y filtrando con **Solo favoritos**).
+- **Activar herramientas de archivo en el chat (`archiveToolsEnabled`)** (Predeterminado: activado): Controla si se montan `archive_list`, `archive_sessions`, `archive_history` y `archive_restore` en los chats. Desactívelo para descargarlas al instante y ahorrar contexto sin afectar las acciones manuales del panel.
 
 ## Guía de uso
 

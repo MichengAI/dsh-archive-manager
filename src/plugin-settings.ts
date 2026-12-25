@@ -9,6 +9,7 @@
 export const ARCHIVE_MANAGER_SETTINGS_NAMESPACE = "ui-workspace-archive-manager";
 export const ENTRY_LOCATION_FIELD = "entryLocation";
 export const SIDEBAR_FAVORITE_STAR_FIELD = "sidebarFavoriteStar";
+export const ARCHIVE_TOOLS_ENABLED_FIELD = "archiveToolsEnabled";
 
 export const ENTRY_LOCATIONS = ["both", "sidebar", "settings"] as const;
 export type EntryLocation = (typeof ENTRY_LOCATIONS)[number];
@@ -18,9 +19,12 @@ export const FAVORITE_STAR_MODES = ["all", "favorites", "none"] as const;
 export type FavoriteStarMode = (typeof FAVORITE_STAR_MODES)[number];
 export const DEFAULT_FAVORITE_STAR_MODE: FavoriteStarMode = "all";
 
+export const DEFAULT_ARCHIVE_TOOLS_ENABLED = true;
+
 export interface ArchiveManagerSettings {
   entryLocation: EntryLocation;
   sidebarFavoriteStar: FavoriteStarMode;
+  archiveToolsEnabled: boolean;
 }
 
 /** 归一化入口展示位置；无效值回退默认 `"settings"`。 */
@@ -36,12 +40,18 @@ export function normalizeFavoriteStarMode(value: unknown): FavoriteStarMode {
   return DEFAULT_FAVORITE_STAR_MODE;
 }
 
+/** 归一化归档对话工具总开关；仅显式 `false` 返回 `false`，其余回退默认 `true`。 */
+export function normalizeArchiveToolsEnabled(value: unknown): boolean {
+  return value !== false;
+}
+
 /** 将任意配置对象归一化为完整设置结构。 */
 export function normalizeArchiveManagerSettings(value: unknown): ArchiveManagerSettings {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return {
       entryLocation: DEFAULT_ENTRY_LOCATION,
       sidebarFavoriteStar: DEFAULT_FAVORITE_STAR_MODE,
+      archiveToolsEnabled: DEFAULT_ARCHIVE_TOOLS_ENABLED,
     };
   }
   const item = value as Record<string, unknown>;
@@ -54,5 +64,6 @@ export function normalizeArchiveManagerSettings(value: unknown): ArchiveManagerS
   return {
     entryLocation,
     sidebarFavoriteStar: normalizeFavoriteStarMode(item.sidebarFavoriteStar),
+    archiveToolsEnabled: normalizeArchiveToolsEnabled(item.archiveToolsEnabled),
   };
 }

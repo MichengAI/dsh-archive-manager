@@ -101,6 +101,7 @@ Open **Sidebar → Plugins → `Archive Manager`** to configure:
   - **Show all (`all`)** (Default): Show stars on sidebar session rows on hover and when favorited.
   - **Favorites only (`favorites`)**: Always show stars only on favorited sessions; hide hover stars on unstarred rows.
   - **Hide all (`none`)**: Hide favorite stars on sidebar rows (you can still favorite via the context menu and filter with **Favorites only**).
+- **Enable archive chat tools (`archiveToolsEnabled`)** (Default: enabled): Controls whether `archive_list`, `archive_sessions`, `archive_history`, and `archive_restore` are mounted in chats. Turn off to unload them immediately and save context without affecting manual panel actions.
 
 ## Usage Guide
 

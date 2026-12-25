@@ -33,7 +33,7 @@ test('入口位置配置：原生 Config schema、默认策略与路由精简', 
   assert.equal(normalizeEntryLocation(undefined), 'settings')
   assert.deepEqual(
     normalizeArchiveManagerSettings({ entryLocation: 'sidebar', sidebarFavoriteStar: 'favorites' }),
-    { entryLocation: 'sidebar', sidebarFavoriteStar: 'favorites' },
+    { entryLocation: 'sidebar', sidebarFavoriteStar: 'favorites', archiveToolsEnabled: true },
   )
 
   // 2. 宿主 Config schema 校验（volatile + 默认值 + 非法枚举拒绝）
@@ -102,7 +102,7 @@ test('入口位置配置：原生 Config schema、默认策略与路由精简', 
   }
 })
 
-function createMockConfigForm(initial = { entryLocation: 'settings', sidebarFavoriteStar: 'all' }, options = {}) {
+function createMockConfigForm(initial = { entryLocation: 'settings', sidebarFavoriteStar: 'all', archiveToolsEnabled: true }, options = {}) {
   let snapshot = {
     status: options.status ?? 'ready',
     value: options.status === 'unavailable' || options.status === 'loading' ? undefined : { ...initial },
@@ -131,14 +131,14 @@ function createMockConfigForm(initial = { entryLocation: 'settings', sidebarFavo
       snapshot = {
         ...snapshot,
         status: 'ready',
-        value: { ...(snapshot.value ?? { entryLocation: 'settings', sidebarFavoriteStar: 'all' }), [field]: value },
+        value: { ...(snapshot.value ?? { entryLocation: 'settings', sidebarFavoriteStar: 'all', archiveToolsEnabled: true }), [field]: value },
         revision: (snapshot.revision ?? 0) + 1,
       }
       emit()
       return true
     },
     async unset(field) {
-      const defaults = { entryLocation: 'settings', sidebarFavoriteStar: 'all' }
+      const defaults = { entryLocation: 'settings', sidebarFavoriteStar: 'all', archiveToolsEnabled: true }
       return form.set(field, defaults[field])
     },
     async mutate(ops) {

@@ -101,6 +101,7 @@ Starten Sie DSH Web neu, laden Sie den Browser hart neu (`Ctrl+Shift+R`) und öf
   - **Alle anzeigen (`all`)** (Standard): Zeigt den Stern beim Überfahren mit der Maus und bei favorisierten Sitzungen.
   - **Nur Favoriten (`favorites`)**: Zeigt den Stern dauerhaft nur bei favorisierten Sitzungen; blendet Hover-Sterne bei anderen Zeilen aus.
   - **Vollständig ausblenden (`none`)**: Blendet Sterne in der Seitenleiste aus (Favoriten können weiterhin über das Kontextmenü gesetzt und mit **Nur Favoriten** gefiltert werden).
+- **Archiv-Chat-Tools aktivieren (`archiveToolsEnabled`)** (Standard: aktiviert): Steuert, ob `archive_list`, `archive_sessions`, `archive_history` und `archive_restore` in Chats eingebunden werden. Ausschalten entlädt sie sofort und spart Kontext, ohne manuelle Aktionen im Panel zu beeinträchtigen.
 
 ## Bedienungsanleitung
 

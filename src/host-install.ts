@@ -12,70 +12,126 @@ import { installArchiveTools } from "./archive-tools.js";
  */
 const inject = ["workspaceRegistry", "sessionPersistence", "typert"];
 
-async function apply(ctx: Context) {
+export interface HostInstallOptions {
+	/** 动态读取 4 个归档对话工具总开关；缺省或异常时回退启用（兼容旧调用方）。 */
+	isArchiveToolsEnabled?: () => boolean;
+	/** 订阅归档工具开关变化事件，返回取消订阅函数。 */
+	subscribeArchiveToolsEnabled?: (listener: () => void) => (() => void) | void;
+}
+
+type ToolsHostLike = {
+	get?(name: string): unknown;
+	on?(event: string, listener: (...args: never[]) => unknown): () => void;
+	logger?: { warn?(message: string): void };
+};
+
+async function apply(ctx: Context, options?: HostInstallOptions) {
 	const registry = ctx.workspaceRegistry;
 	const uninstallWorkspace = installArchiveWorkspace(registry);
+	let alive = true;
 	let unbindRemote = () => {};
 	let uninstallLifecycle = () => {};
-	let stopToolsFiber: (() => void) | undefined;
+	let stopAgentsFiber: (() => void) | undefined;
 	let stopServiceFiber: (() => void) | undefined;
+	let unsubscribeArchiveTools: (() => void) | undefined;
 	let disposeArchiveService: () => Promise<void> = async () => {};
+	let storageCtxRef: Context | undefined;
+	let service: ArchiveService | undefined;
+	let agentCtxRef: ToolsHostLike | undefined;
+	let stopTools: (() => void) | undefined;
+	let toolsMounted = false;
+
+	const isToolsEnabled = (): boolean => {
+		if (typeof options?.isArchiveToolsEnabled !== "function") return true;
+		try {
+			return options.isArchiveToolsEnabled() !== false;
+		} catch (error) {
+			ctx.logger?.warn?.(`archive-manager: failed to read archiveToolsEnabled: ${String(error)}`);
+			return true;
+		}
+	};
+
+	const unmountTools = () => {
+		const disposer = stopTools;
+		stopTools = undefined;
+		toolsMounted = false;
+		if (typeof disposer !== "function") return;
+		try {
+			disposer();
+		} catch (error) {
+			ctx.logger?.warn?.(`archive-manager: failed to dispose archive tools: ${String(error)}`);
+		}
+	};
+
+	// 状态机：仅当插件存活、存储域与 agents 均就绪且开关开启时才挂载工具，保证幂等与零重复注册。
+	const syncArchiveTools = () => {
+		if (!alive || !storageCtxRef || !service || !agentCtxRef || !isToolsEnabled()) {
+			unmountTools();
+			return;
+		}
+		if (toolsMounted) return;
+		try {
+			stopTools = installArchiveTools(agentCtxRef, service);
+			toolsMounted = true;
+		} catch (err) {
+			stopTools = undefined;
+			toolsMounted = false;
+			storageCtxRef.logger?.warn?.(`archive-manager: archive tools skipped: ${String(err)}`);
+		}
+	};
+
+	const runUninstallLifecycle = () => {
+		const fn = uninstallLifecycle;
+		uninstallLifecycle = () => {};
+		try { fn(); } catch {}
+	};
 
 	if (typeof ctx.inject === "function") {
-		ctx.inject(["agents"], (agentCtx) => {
+		const agentsFiber = ctx.inject(["agents"], (agentCtx) => {
+			const scopedAgentCtx = agentCtx as unknown as ToolsHostLike;
+			agentCtxRef = scopedAgentCtx;
 			uninstallLifecycle = installSessionLifecycle(agentCtx as unknown as { agents?: unknown });
+			syncArchiveTools();
 			return () => {
-				uninstallLifecycle();
+				if (agentCtxRef === scopedAgentCtx) {
+					agentCtxRef = undefined;
+					unmountTools();
+				}
+				runUninstallLifecycle();
 			};
 		});
+		stopAgentsFiber = () => {
+			try { (agentsFiber as unknown as { dispose?: () => void })?.dispose?.(); } catch {}
+		};
 	} else if (ctx.get?.("agents") || (ctx as unknown as { agents?: unknown }).agents) {
+		agentCtxRef = ctx as unknown as ToolsHostLike;
 		uninstallLifecycle = installSessionLifecycle(ctx as unknown as { agents?: unknown });
+		syncArchiveTools();
 	}
 
 	const mountArchiveService = (hostCtx: Context) => {
-		const service = ArchiveService.createLazy(
+		const localService = ArchiveService.createLazy(
 			hostCtx as unknown as {
 				get(name: string): unknown;
 				on?(event: string, listener: (...args: never[]) => unknown): () => void;
 				logger?: { warn?(message: string): void };
 			},
 		);
-		let localTools = () => {};
-		try {
-			if (typeof hostCtx.inject === "function") {
-				const toolsFiber = hostCtx.inject(["agents"], (agentCtx) => {
-					const stop = installArchiveTools(
-						agentCtx as unknown as {
-							get?(name: string): unknown;
-							on?(event: string, listener: (...args: never[]) => unknown): () => void;
-						},
-						service,
-					);
-					localTools = stop;
-					return () => {
-						stop();
-					};
-				});
-				stopToolsFiber = () => {
-					try { (toolsFiber as unknown as { dispose?: () => void })?.dispose?.(); } catch {}
-				};
-			} else {
-				localTools = installArchiveTools(
-					hostCtx as unknown as {
-						get?(name: string): unknown;
-						on?(event: string, listener: (...args: never[]) => unknown): () => void;
-					},
-					service,
-				);
-			}
-		} catch (err) {
-			hostCtx.logger?.warn?.(`archive-manager: archive tools skipped: ${String(err)}`);
-		}
+		storageCtxRef = hostCtx;
+		service = localService;
+		syncArchiveTools();
 
-		return async () => {
-			try { stopToolsFiber?.(); } catch {}
-			try { localTools(); } catch {}
-			await service.dispose();
+		let disposePromise: Promise<void> | undefined;
+		return () => {
+			if (storageCtxRef === hostCtx) storageCtxRef = undefined;
+			if (service === localService) {
+				service = undefined;
+				unmountTools();
+			}
+			if (!disposePromise) {
+				disposePromise = localService.dispose();
+			}
+			return disposePromise;
 		};
 	};
 
@@ -90,21 +146,39 @@ async function apply(ctx: Context) {
 		};
 	}
 
+	if (typeof options?.subscribeArchiveToolsEnabled === "function") {
+		const unsub = options.subscribeArchiveToolsEnabled(syncArchiveTools);
+		if (typeof unsub === "function") {
+			unsubscribeArchiveTools = () => {
+				try { unsub(); } catch {}
+			};
+		}
+	}
+
 	const dispose = async () => {
+		alive = false;
 		try {
 			unbindRemote();
 		} finally {
 			try {
-				stopToolsFiber?.();
+				unsubscribeArchiveTools?.();
 			} finally {
 				try {
-					stopServiceFiber?.();
-					await disposeArchiveService();
+					unmountTools();
 				} finally {
 					try {
-						uninstallLifecycle();
+						stopAgentsFiber?.();
 					} finally {
-						uninstallWorkspace();
+						try {
+							stopServiceFiber?.();
+							await disposeArchiveService();
+						} finally {
+							try {
+								runUninstallLifecycle();
+							} finally {
+								uninstallWorkspace();
+							}
+						}
 					}
 				}
 			}

@@ -211,6 +211,21 @@ function registerToolsForAgent(service: ArchiveToolsServiceLike, agent: ToolAgen
 export function installArchiveTools(ctx: ToolsHostContext, service: ArchiveToolsServiceLike): () => void {
   const mounted = new Map<object, () => void>();
   let alive = true;
+  let stopCreated: (() => void) | undefined;
+  let stopDisposed: (() => void) | undefined;
+
+  const cleanup = () => {
+    if (!alive) return;
+    alive = false;
+    try { stopCreated?.(); } catch {}
+    stopCreated = undefined;
+    try { stopDisposed?.(); } catch {}
+    stopDisposed = undefined;
+    for (const dispose of [...mounted.values()].reverse()) {
+      try { dispose(); } catch {}
+    }
+    mounted.clear();
+  };
 
   const mountAgent = (agent: unknown) => {
     if (!alive || !agent || typeof agent !== "object") return;
@@ -223,33 +238,27 @@ export function installArchiveTools(ctx: ToolsHostContext, service: ArchiveTools
     mounted.set(agent, typeof dispose === "function" ? dispose : () => {});
   };
 
-  const agents = ctx.get?.("agents") as { list?: () => readonly unknown[]; roots?: () => readonly unknown[] } | undefined;
-  const existing = typeof agents?.roots === "function"
-    ? agents.roots()
-    : typeof agents?.list === "function"
-      ? agents.list()
-      : [];
-  for (const agent of existing) mountAgent(agent);
+  try {
+    const agents = ctx.get?.("agents") as { list?: () => readonly unknown[]; roots?: () => readonly unknown[] } | undefined;
+    const existing = typeof agents?.roots === "function"
+      ? agents.roots()
+      : typeof agents?.list === "function"
+        ? agents.list()
+        : [];
+    for (const agent of existing) mountAgent(agent);
 
-  const stopCreated = typeof ctx.on === "function"
-    ? ctx.on("agent/created", (ev: { agent?: unknown }) => { mountAgent(ev?.agent); })
-    : () => {};
-  const stopDisposed = typeof ctx.on === "function"
-    ? ctx.on("agent/disposed", (ev: { agent?: unknown }) => {
+    if (typeof ctx.on === "function") {
+      stopCreated = ctx.on("agent/created", (ev: { agent?: unknown }) => { mountAgent(ev?.agent); });
+      stopDisposed = ctx.on("agent/disposed", (ev: { agent?: unknown }) => {
         if (ev?.agent && typeof ev.agent === "object") {
           mounted.delete(ev.agent);
         }
-      })
-    : () => {};
-
-  return () => {
-    if (!alive) return;
-    alive = false;
-    try { stopCreated?.(); } catch {}
-    try { stopDisposed?.(); } catch {}
-    for (const dispose of [...mounted.values()].reverse()) {
-      try { dispose(); } catch {}
+      });
     }
-    mounted.clear();
-  };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+
+  return cleanup;
 }

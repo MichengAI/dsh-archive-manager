@@ -101,6 +101,7 @@ dsh plugin --profile web add @michengai/dsh-archive-manager@latest --registry=ht
   - **全部显示 (`all`)**（默认）：在侧栏会话行悬停或已收藏时显示星标。
   - **仅已收藏 (`favorites`)**：仅在已收藏的会话行常驻显示星标，未收藏会话悬停时不显示。
   - **完全隐藏 (`none`)**：隐藏侧栏会话行上的星标，仍可通过右键菜单收藏并配合「只看收藏」筛选。
+- **启用归档对话工具 (`archiveToolsEnabled`)**（默认开启）：控制是否向对话挂载 `archive_list`、`archive_sessions`、`archive_history`、`archive_restore` 四个内置工具；关闭后立即卸载以减少上下文占用，不影响面板中的手动归档、恢复、搜索与整理操作。
 
 ## 使用指南
 

@@ -1,14 +1,17 @@
 import * as React from "react";
-import { IconArchiveOutlineMedium, SegmentedControl } from "@deepseek-ai/dsh-client-ui-primitives";
+import { IconArchiveOutlineMedium, SegmentedControl, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ConfigForm, ConfigFormSnapshot, ConfigForms } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { ClientContext } from "./client-compat.js";
 import type { Translate } from "./client-types.js";
 import {
   ARCHIVE_MANAGER_SETTINGS_NAMESPACE,
+  ARCHIVE_TOOLS_ENABLED_FIELD,
+  DEFAULT_ARCHIVE_TOOLS_ENABLED,
   DEFAULT_ENTRY_LOCATION,
   DEFAULT_FAVORITE_STAR_MODE,
   ENTRY_LOCATION_FIELD,
   SIDEBAR_FAVORITE_STAR_FIELD,
+  normalizeArchiveToolsEnabled,
   normalizeEntryLocation,
   normalizeFavoriteStarMode,
   type ArchiveManagerSettings,
@@ -63,6 +66,10 @@ export function ArchiveBundleConfigCard(props: {
   sidebarFavoriteStarDisabled?: boolean;
   sidebarFavoriteStarMode?: FavoriteStarMode;
   onSidebarFavoriteStarModeChange?: (mode: FavoriteStarMode) => void;
+  archiveToolsEnabled?: boolean;
+  onToggleArchiveTools?: (enabled: boolean) => void;
+  archiveToolsDisabled?: boolean;
+  archiveToolsErrorMessage?: string | null;
 }) {
   ensureSidebarEntryStyle();
   const {
@@ -79,6 +86,10 @@ export function ArchiveBundleConfigCard(props: {
     sidebarFavoriteStarDisabled,
     sidebarFavoriteStarMode: propStarMode,
     onSidebarFavoriteStarModeChange,
+    archiveToolsEnabled = DEFAULT_ARCHIVE_TOOLS_ENABLED,
+    onToggleArchiveTools,
+    archiveToolsDisabled,
+    archiveToolsErrorMessage,
   } = props;
 
   const effectiveLocation: EntryLocation = propLocation ?? (enabled ? "both" : "settings");
@@ -151,6 +162,24 @@ export function ArchiveBundleConfigCard(props: {
     );
   }
 
+  if (typeof onToggleArchiveTools === "function") {
+    rows.push(
+      h("div", { key: "archive-tools-enabled", className: "dsham_bundle_row" },
+        h("div", { className: "dsham_bundle_label_box" },
+          h("span", { className: "dsham_bundle_title" }, t("archiveTools.enabled.title")),
+          h("span", { className: "dsham_bundle_desc" }, t("archiveTools.enabled.desc")),
+          archiveToolsErrorMessage ? h("span", { className: "dsham_bundle_error", role: "alert" }, archiveToolsErrorMessage) : null
+        ),
+        h(Switch, {
+          checked: archiveToolsEnabled ?? DEFAULT_ARCHIVE_TOOLS_ENABLED,
+          onChange: onToggleArchiveTools,
+          label: t("archiveTools.enabled.title"),
+          disabled: archiveToolsDisabled ?? disabled,
+        })
+      )
+    );
+  }
+
   return h(React.Fragment, null, rows);
 }
 
@@ -164,6 +193,8 @@ export function ArchiveBundleConfigCardWrapper(props: {
   setSidebarFavoriteStar?: (next: boolean) => Promise<unknown>;
   getSidebarFavoriteStarMode?: () => FavoriteStarMode;
   setSidebarFavoriteStarMode?: (next: FavoriteStarMode) => Promise<unknown>;
+  getArchiveToolsEnabled?: () => boolean;
+  setArchiveToolsEnabled?: (next: boolean) => Promise<unknown>;
   isWritable?: () => boolean;
   subscribe: (fn: () => void) => () => void;
 }) {
@@ -173,13 +204,20 @@ export function ArchiveBundleConfigCardWrapper(props: {
     if (props.getSidebarFavoriteStarEnabled) return props.getSidebarFavoriteStarEnabled() ? "all" : "none";
     return "all";
   };
+  const resolveInitialArchiveToolsEnabled = (): boolean =>
+    typeof props.getArchiveToolsEnabled === "function"
+      ? props.getArchiveToolsEnabled()
+      : DEFAULT_ARCHIVE_TOOLS_ENABLED;
   const resolveWritable = (): boolean => (typeof props.isWritable === "function" ? props.isWritable() : true);
   const [sidebarFavoriteStarMode, setSidebarFavoriteStarMode] = React.useState<FavoriteStarMode>(resolveInitialStarMode);
+  const [archiveToolsEnabled, setArchiveToolsEnabled] = React.useState<boolean>(resolveInitialArchiveToolsEnabled);
   const [writable, setWritable] = React.useState<boolean>(resolveWritable);
   const [saveError, setSaveError] = React.useState<string | null>(null);
   const [favoriteStarError, setFavoriteStarError] = React.useState<string | null>(null);
+  const [archiveToolsError, setArchiveToolsError] = React.useState<string | null>(null);
   const [savingLocation, setSavingLocation] = React.useState(false);
   const [savingFavoriteStar, setSavingFavoriteStar] = React.useState(false);
+  const [savingArchiveTools, setSavingArchiveTools] = React.useState(false);
 
   React.useEffect(() => {
     const syncState = () => {
@@ -189,6 +227,9 @@ export function ArchiveBundleConfigCardWrapper(props: {
         setSidebarFavoriteStarMode(props.getSidebarFavoriteStarMode());
       } else if (props.getSidebarFavoriteStarEnabled) {
         setSidebarFavoriteStarMode(props.getSidebarFavoriteStarEnabled() ? "all" : "none");
+      }
+      if (props.getArchiveToolsEnabled) {
+        setArchiveToolsEnabled(props.getArchiveToolsEnabled());
       }
     };
     syncState();
@@ -224,6 +265,19 @@ export function ArchiveBundleConfigCardWrapper(props: {
     });
   } : undefined;
 
+  const onToggleArchiveTools = props.setArchiveToolsEnabled ? (next: boolean) => {
+    setSavingArchiveTools(true);
+    setArchiveToolsError(null);
+    setArchiveToolsEnabled(next);
+    props.setArchiveToolsEnabled!(next).catch((err) => {
+      console.error("archive-manager: setArchiveToolsEnabled failed:", err);
+      setArchiveToolsEnabled(resolveInitialArchiveToolsEnabled());
+      setArchiveToolsError(props.t("archiveTools.enabled.saveFailed") || "保存归档工具开关失败，请检查网络或重启宿主进程");
+    }).finally(() => {
+      setSavingArchiveTools(false);
+    });
+  } : undefined;
+
   return h(ArchiveBundleConfigCard, {
     t: props.t,
     location,
@@ -236,6 +290,10 @@ export function ArchiveBundleConfigCardWrapper(props: {
     sidebarFavoriteStarDisabled: savingFavoriteStar || !writable,
     onSidebarFavoriteStarModeChange,
     onToggleSidebarFavoriteStar: onSidebarFavoriteStarModeChange ? ((enabled) => onSidebarFavoriteStarModeChange(enabled ? "all" : "none")) : undefined,
+    archiveToolsEnabled,
+    archiveToolsDisabled: savingArchiveTools || !writable,
+    archiveToolsErrorMessage: archiveToolsError,
+    onToggleArchiveTools,
   });
 }
 
@@ -261,6 +319,8 @@ export interface SidebarEntryController {
   setSidebarFavoriteStar(next: boolean): Promise<boolean>;
   getSidebarFavoriteStarMode(): FavoriteStarMode;
   setSidebarFavoriteStarMode(mode: FavoriteStarMode): Promise<FavoriteStarMode>;
+  getArchiveToolsEnabled(): boolean;
+  setArchiveToolsEnabled(next: boolean): Promise<boolean>;
   destroy(): void;
 }
 
@@ -281,6 +341,8 @@ export function setupSidebarEntry(
       setSidebarFavoriteStar: async () => false,
       getSidebarFavoriteStarMode: () => DEFAULT_FAVORITE_STAR_MODE,
       setSidebarFavoriteStarMode: async () => DEFAULT_FAVORITE_STAR_MODE,
+      getArchiveToolsEnabled: () => DEFAULT_ARCHIVE_TOOLS_ENABLED,
+      setArchiveToolsEnabled: async () => DEFAULT_ARCHIVE_TOOLS_ENABLED,
       destroy: () => {},
     };
   }
@@ -288,12 +350,14 @@ export function setupSidebarEntry(
   const settingsNamespace = options.settingsNamespace ?? ARCHIVE_MANAGER_SETTINGS_NAMESPACE;
   let entryLocation: EntryLocation = DEFAULT_ENTRY_LOCATION;
   let sidebarFavoriteStarMode: FavoriteStarMode = DEFAULT_FAVORITE_STAR_MODE;
+  let archiveToolsEnabled: boolean = DEFAULT_ARCHIVE_TOOLS_ENABLED;
   let sidebarSupported = false;
   let mainSupported = false;
   let offPanel: (() => void) | null = null;
   let offRow: (() => void) | null = null;
   let epoch = 0;
   let favoriteStarEpoch = 0;
+  let archiveToolsEpoch = 0;
   let destroyed = false;
   let layoutService: {
     selectPanel(id: string | null): void;
@@ -307,6 +371,7 @@ export function setupSidebarEntry(
   let layoutInjectDisposer: (() => void) | null = null;
   let pendingLocationWrites = 0;
   let pendingStarWrites = 0;
+  let pendingArchiveToolsWrites = 0;
   const listeners = new Set<() => void>();
 
   const isSidebarEnabled = () => entryLocation === "both" || entryLocation === "sidebar";
@@ -412,6 +477,12 @@ export function setupSidebarEntry(
         if (nextStarMode !== sidebarFavoriteStarMode) {
           sidebarFavoriteStarMode = nextStarMode;
           emitStarModeChange(sidebarFavoriteStarMode);
+        }
+      }
+      if (pendingArchiveToolsWrites === 0) {
+        const nextArchiveToolsEnabled = normalizeArchiveToolsEnabled(snap.value.archiveToolsEnabled);
+        if (nextArchiveToolsEnabled !== archiveToolsEnabled) {
+          archiveToolsEnabled = nextArchiveToolsEnabled;
         }
       }
     }
@@ -551,6 +622,37 @@ export function setupSidebarEntry(
     return res !== "none";
   };
 
+  const setArchiveToolsEnabled = async (next: boolean): Promise<boolean> => {
+    if (destroyed) return archiveToolsEnabled;
+    const form = requireWritableForm();
+    const currentEpoch = ++archiveToolsEpoch;
+    const previous = archiveToolsEnabled;
+    pendingArchiveToolsWrites++;
+    archiveToolsEnabled = next;
+    notify();
+    try {
+      const accepted = await form.set(ARCHIVE_TOOLS_ENABLED_FIELD, next);
+      if (!accepted) {
+        throw new Error("archive-manager: host rejected archiveToolsEnabled update");
+      }
+      return archiveToolsEnabled;
+    } catch (err) {
+      if (!destroyed && currentEpoch === archiveToolsEpoch) {
+        const latest = activeForm?.getSnapshot();
+        archiveToolsEnabled = latest?.status === "ready" && latest.value
+          ? normalizeArchiveToolsEnabled(latest.value.archiveToolsEnabled)
+          : previous;
+        notify();
+      }
+      throw err;
+    } finally {
+      pendingArchiveToolsWrites = Math.max(0, pendingArchiveToolsWrites - 1);
+      if (!destroyed && pendingArchiveToolsWrites === 0 && activeForm) {
+        adoptSnapshot(activeForm.getSnapshot());
+      }
+    }
+  };
+
   const safeGetConfigForms = (): ConfigForms | undefined => {
     if (options.configForms) return options.configForms;
     if (typeof ctx.get !== "function") return undefined;
@@ -642,6 +744,8 @@ export function setupSidebarEntry(
         setSidebarFavoriteStar: setSidebarFavoriteStar,
         getSidebarFavoriteStarMode: () => sidebarFavoriteStarMode,
         setSidebarFavoriteStarMode: setSidebarFavoriteStarMode,
+        getArchiveToolsEnabled: () => archiveToolsEnabled,
+        setArchiveToolsEnabled: setArchiveToolsEnabled,
         isWritable: () => isFormWritable(),
         subscribe: (fn) => {
           listeners.add(fn);
@@ -662,11 +766,14 @@ export function setupSidebarEntry(
     setSidebarFavoriteStar,
     getSidebarFavoriteStarMode: () => sidebarFavoriteStarMode,
     setSidebarFavoriteStarMode,
+    getArchiveToolsEnabled: () => archiveToolsEnabled,
+    setArchiveToolsEnabled,
     destroy: () => {
       if (destroyed) return;
       destroyed = true;
       epoch++;
       favoriteStarEpoch++;
+      archiveToolsEpoch++;
       if (unsubscribeForm) {
         try { unsubscribeForm(); } catch {}
         unsubscribeForm = null;

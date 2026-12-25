@@ -101,6 +101,7 @@ dsh plugin --profile web add @michengai/dsh-archive-manager@latest --registry=ht
   - **すべて表示 (`all`)**（デフォルト）：ホバー時およびお気に入り登録済みの行に星標を表示します。
   - **お気に入りのみ (`favorites`)**：お気に入り登録済みのセッションにのみ常時表示し、未登録行のホバー星標を隠します。
   - **完全に非表示 (`none`)**：サイドバー行の星標を隠します（右クリックメニューからのお気に入り登録や「お気に入りのみ」絞り込みは引き続き利用可能）。
+- **アーカイブ対話ツールを有効化 (`archiveToolsEnabled`)**（デフォルト：有効）：チャットに `archive_list`・`archive_sessions`・`archive_history`・`archive_restore` をマウントするかどうかを制御します。オフにすると即座にアンロードしてコンテキストを節約でき、パネルの手動操作には影響しません。
 
 ## 使用ガイド
 

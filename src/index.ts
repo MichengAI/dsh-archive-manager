@@ -11,10 +11,13 @@ import z from "@deepseek-ai/schemastery";
  * `dsh.client` 声明发现，对应同一个插件入口。
  */
 import {
+	ARCHIVE_MANAGER_SETTINGS_NAMESPACE,
+	DEFAULT_ARCHIVE_TOOLS_ENABLED,
 	DEFAULT_ENTRY_LOCATION,
 	DEFAULT_FAVORITE_STAR_MODE,
 	ENTRY_LOCATIONS,
 	FAVORITE_STAR_MODES,
+	normalizeArchiveToolsEnabled,
 	type EntryLocation,
 	type FavoriteStarMode,
 } from "./plugin-settings.js";
@@ -29,11 +32,14 @@ export interface PluginConfig {
 	entryLocation: Volatile<EntryLocation>;
 	/** 侧栏收藏星标展示模式 */
 	sidebarFavoriteStar: Volatile<FavoriteStarMode>;
+	/** 是否向对话挂载 4 个内置归档工具 */
+	archiveToolsEnabled: Volatile<boolean>;
 }
 
 const Config = z.object({
 	entryLocation: z.union([...ENTRY_LOCATIONS]).default(DEFAULT_ENTRY_LOCATION).volatile(),
 	sidebarFavoriteStar: z.union([...FAVORITE_STAR_MODES]).default(DEFAULT_FAVORITE_STAR_MODE).volatile(),
+	archiveToolsEnabled: z.boolean().default(DEFAULT_ARCHIVE_TOOLS_ENABLED).volatile(),
 });
 
 const inject = ["webServer", ...hostInject];
@@ -190,15 +196,83 @@ function registerSettingsRoutes(ctx: HostContext): () => void {
 	};
 }
 
-async function apply(ctx: Context, _config?: PluginConfig) {
+function readVolatileBoolean(candidate: unknown): boolean {
+	if (typeof candidate === "boolean") return candidate;
+	if (candidate !== null && typeof candidate === "object" && "get" in candidate) {
+		const getter = (candidate as { get?: unknown }).get;
+		if (typeof getter === "function") {
+			try {
+				return normalizeArchiveToolsEnabled(getter.call(candidate));
+			} catch {
+				return DEFAULT_ARCHIVE_TOOLS_ENABLED;
+			}
+		}
+	}
+	return normalizeArchiveToolsEnabled(candidate);
+}
+
+function readArchiveToolsEnabled(ctx: Context, config?: PluginConfig): boolean {
+	const effective = ctx.fiber?.effectiveConfig;
+	if (effective !== null && typeof effective === "object" && "archiveToolsEnabled" in effective) {
+		return readVolatileBoolean((effective as Record<string, unknown>).archiveToolsEnabled);
+	}
+	return readVolatileBoolean(config?.archiveToolsEnabled);
+}
+
+async function apply(ctx: Context, config?: PluginConfig) {
+	const archiveToolsListeners = new Set<() => void>();
+	const notifyArchiveToolsChange = () => {
+		for (const listener of [...archiveToolsListeners]) {
+			try {
+				listener();
+			} catch (error) {
+				ctx.logger?.warn?.(`archive-manager: archive tools sync failed: ${String(error)}`);
+			}
+		}
+	};
+	const subscribeArchiveToolsEnabled = (listener: () => void) => {
+		archiveToolsListeners.add(listener);
+		return () => {
+			archiveToolsListeners.delete(listener);
+		};
+	};
+
 	// 自有插件详情页设置卡负责编辑，通知宿主不额外自动生成配置页面；settings 缺失时静默跳过。
 	let disposeSettingsPolicy: (() => void) | undefined;
 	if (typeof ctx.inject === "function") {
 		const policyFiber = ctx.inject(["settings"], (child) => {
 			child.effect(() => ctx.fiber ? child.settings.configure({ auto: false }, ctx.fiber) : () => {});
+			// 优先读取当前 fiber 条目 id 作为 settings namespace，以兼容非默认插件条目 id；缺省回退默认常量。
+			const entryId = (ctx.fiber as { entry?: { options?: { id?: unknown } } } | undefined)?.entry?.options?.id;
+			const targetNamespace = typeof entryId === "string" && entryId.length > 0
+				? entryId
+				: ARCHIVE_MANAGER_SETTINGS_NAMESPACE;
+			if (typeof child.on === "function") {
+				const stopDocUpdated = child.on("settings/document-updated", (ns: unknown) => {
+					if (ns === targetNamespace) {
+						notifyArchiveToolsChange();
+					}
+				});
+				child.effect(() => () => {
+					try { stopDocUpdated?.(); } catch {}
+				});
+			}
 		});
 		disposeSettingsPolicy = () => {
 			try { (policyFiber as unknown as { dispose?: () => void })?.dispose?.(); } catch {}
+		};
+	}
+
+	let disposeConfigReload: (() => void) | undefined;
+	const eventHost = ctx as unknown as {
+		on?(event: string, listener: (...args: never[]) => unknown): () => void;
+	};
+	if (typeof eventHost.on === "function") {
+		const stopReload = eventHost.on("app-boot/config-reload", () => {
+			notifyArchiveToolsChange();
+		});
+		disposeConfigReload = () => {
+			try { stopReload?.(); } catch {}
 		};
 	}
 
@@ -212,10 +286,15 @@ async function apply(ctx: Context, _config?: PluginConfig) {
 
 	let disposeHost: () => void | Promise<void>;
 	try {
-		disposeHost = await installHost(ctx);
+		disposeHost = await installHost(ctx, {
+			isArchiveToolsEnabled: () => readArchiveToolsEnabled(ctx, config),
+			subscribeArchiveToolsEnabled,
+		});
 	} catch (error) {
 		disposeSettingsRoutes();
+		disposeConfigReload?.();
 		disposeSettingsPolicy?.();
+		archiveToolsListeners.clear();
 		throw error;
 	}
 	return async () => {
@@ -223,9 +302,14 @@ async function apply(ctx: Context, _config?: PluginConfig) {
 			disposeSettingsRoutes();
 		} finally {
 			try {
-				disposeSettingsPolicy?.();
+				disposeConfigReload?.();
 			} finally {
-				await disposeHost();
+				try {
+					disposeSettingsPolicy?.();
+				} finally {
+					archiveToolsListeners.clear();
+					await disposeHost();
+				}
 			}
 		}
 	};
