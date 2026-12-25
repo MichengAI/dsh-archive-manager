@@ -21,7 +21,7 @@
 
 > DSH Archive Manager ist ein von der Community gepflegtes Plugin für DeepSeek Harness (DSH) und kein offizielles Produkt von DeepSeek AI.
 
-Dieses Dokument beschreibt Version **1.4.1**. Frühere Änderungen finden Sie im [Changelog](CHANGELOG.md).
+Dieses Dokument beschreibt Version **1.11.1**. Frühere Änderungen finden Sie im [Changelog](CHANGELOG.md).
 
 ## Funktionsübersicht
 
@@ -31,6 +31,7 @@ Legen Sie inaktive Unterhaltungen ab und holen Sie sie bei Bedarf zurück, um Ih
 - **Archivieren & Wiederherstellen**: Archivieren Sie einzelne Chats, ganze Arbeitsbereiche oder projektübergreifende Stapel und stellen Sie Sitzungen direkt wieder her oder setzen sie fort.
 - **Volltextsuche & Schnellvorschau**: Durchsuchen Sie Titel und Nachrichtenverlauf gemeinsam, kombinieren Sie Projekt-, Favoriten- und Datumsfilter mit flexibler Sortierung und prüfen Sie den Kontext in Markdown oder hervorgehobenem Klartext ohne Wiederherstellung.
 - **Favoriten & Bereinigung inaktiver Chats**: Markieren Sie wichtige Chats mit einem Stern und filtern Sie nach **Nur Favoriten**; finden und archivieren Sie inaktive Sitzungen nach Tagen mit automatischem Schutz für laufende Aufgaben, ausstehende Eingaben und Favoriten sowie sofortigem Rückgängigmachen.
+- **Archivierung per Sprache & Zeitplan**: Enthält 4 integrierte Werkzeuge für Chats und geplante Aufgaben mit individuellen Inaktivitätstagen pro Arbeitsbereich, Stapelverlauf, 24-Stunden-Sperrfrist nach Wiederherstellung und nativen DSH-Berechtigungen (ohne Änderungen am Automatisierungs-Plugin).
 - **Seitenleisten-Aktionen & Verschieben zwischen Arbeitsbereichen**: Rechtsklicken Sie in der Seitenleiste auf Arbeitsbereichs- oder Sitzungszeilen, um zu favorisieren, zu archivieren, reguläre Sitzungen in einen anderen Arbeitsbereich zu verschieben oder Projektordner zu kopieren bzw. zu öffnen.
 - **Bereinigung verwaister Subagents & endgültiges Löschen**: Erkennen und entfernen Sie verwaiste Subagents, deren Hauptsitzung extern gelöscht wurde, und bereinigen Sie unerwünschte Sitzungen und Protokolle nach Bestätigung dauerhaft.
 - **Mehrsprachig & Reverse-Proxy-fähig**: Unterstützt alle 8 integrierten Sprachen von DeepSeek Harness, folgt dem hellen/dunklen Design und funktioniert hinter Reverse Proxies mit Pfadpräfix.
@@ -114,15 +115,38 @@ Starten Sie DSH Web neu, laden Sie den Browser hart neu (`Ctrl+Shift+R`) und öf
 | **Ansehen oder wiederherstellen** | Auf den Titel klicken, um im archivierten Zustand weiterzulesen/-chatten; Wiederherstellungssymbol oder **Weitere Aktionen → Wiederherstellen und öffnen** wählen |
 | **Favorisieren** | Sternsymbol in der Zeile oder im Kontextmenü anklicken und im Ansichtsmenü nach **Nur Favoriten** filtern |
 | **Inaktive Chats bereinigen** | Unter **Nicht archiviert** Inaktivitätstage (1–36.500) angeben, Kandidaten prüfen und bestätigen; über **Archivierung rückgängig machen** vor dem Schließen/Neuladen zurücknehmen |
+| **Chat- & Zeitplan-Archivierung** | Mit `archive_list`, `archive_sessions`, `archive_history` und `archive_restore` per Chat oder Zeitplan nach Arbeitsbereich prüfen, archivieren und wiederherstellen |
 | **Zwischen Arbeitsbereichen verschieben** | Rechtsklick auf eine reguläre Sitzung in der Seitenleiste und **In Arbeitsbereich verschieben** wählen |
 | **Verwaiste Subagents bereinigen** | Werden Subagents ohne übergeordnete Sitzung erkannt, im Aufräum-Panel per Klick physisch löschen und Speicherplatz freigeben |
 | **Listen-Cache rekonstruieren** | Falls offizielle Listen-Caches fehlen, erscheint bei Bedarf eine Karte zum schreibgeschützten Einlesen der Protokolle und Wiederherstellen der Titel |
 | **Endgültig löschen** | Sitzungen auswählen und **Löschen** klicken (oder über das Kontextmenü), um Protokolle und Caches nach Bestätigung dauerhaft zu entfernen |
 | **Sitzungs-ID kopieren** | **Sitzungs-ID kopieren** im Menü **Weitere Aktionen** wählen |
 
+### Archivierung per Sprache & Zeitplan
+
+Das Plugin stellt 4 integrierte Werkzeuge für reguläre Chats und Hauptsitzungen geplanter Aufgaben bereit (kein integrierter stiller Hintergrundplaner und keine Änderungen am Automatisierungs-Plugin):
+
+- **`archive_list`**: Schreibgeschützte Abfrage sichtbarer Arbeitsbereiche (`state: "workspaces"`), Sitzungslisten (`unarchived` / `archived`) oder inaktiver Kandidaten (`idle`, liefert eine 5 Minuten gültige `planId` ohne Schreibzugriff).
+- **`archive_sessions`**: Archiviert sicher anhand einer `planId`. Wird ein Lauf wegen eines Lesefehlers bei Schutzdaten abgebrochen (`partial`/`notStarted`), liefert ein erneuter Aufruf derselben `planId` nur das ursprüngliche Ergebnis; rufen Sie `archive_list(state="idle")` erneut auf, um eine neue `planId` zu erhalten.
+- **`archive_history`**: Zeigt Archivierungs-/Wiederherstellungsstapel aus Chats oder Zeitplänen samt Herkunft und wiederherstellbaren Sitzungs-IDs.
+- **`archive_restore`**: Erstellt zuerst eine Vorschau (`mode: "preview"`) und stellt dann per `mode: "execute"` nach Stapel oder Sitzung wieder her. Wiederhergestellte Sitzungen erhalten eine **24-stündige Sperrfrist**, damit sie nicht sofort erneut archiviert werden.
+
+**Berechtigungen & Schutzmechanismen**:
+
+- `read-only`: Nur Abfrage und Vorschau; Schreiben verboten.
+- `workspace-write`: Auf den eigenen Arbeitsbereich beschränkt und erfordert vor dem Schreiben eine native Bestätigung (bei Ablehnung ohne Aufsicht erfolgen keine Änderungen).
+- `Full access` (`danger-full-access`): Erlaubt die explizite Auswahl beliebiger sichtbarer Arbeitsbereiche und die direkte Ausführung geplanter Aufgaben mit `Full access`.
+- **Automatisch geschützt**: Favoriten, angepinnte, geöffnete, laufende, auf Eingabe wartende, mit aktiven Subagents versehene, gesperrte (24 h), externe IM- und eigene Automatisierungssitzungen werden übersprungen. Aufgaben werden nie zwangsweise gestoppt oder endgültig gelöscht; Sitzungen mit unklarer letzter Aktivität werden vorsichtshalber übersprungen.
+
+**Beispiel für geplante Aufgaben** (Aufgabe mit `Full access` anlegen; zum Pausieren deaktivieren):
+
+```text
+Rufe zuerst archive_list(state="workspaces") auf, um die Arbeitsbereichs-IDs zu prüfen, erstelle dann eine Vorschau und archiviere inaktive Sitzungen mit days=7 für Arbeitsbereich A und days=30 für Arbeitsbereich B, überspringe alle anderen und fasse Ergebnisse sowie Batch-IDs zusammen.
+```
+
 ### Hinweise
 
-- **Favoriten & Schutz inaktiver Sitzungen**: Favoriten werden vom Host gespeichert und bleiben beim Archivieren oder Wiederherstellen erhalten. Die Bereinigung inaktiver Chats schließt Favoriten, die geöffnete Sitzung, laufende Sitzungen und ausstehende Aktionen automatisch aus; Favoriten lassen sich weiterhin manuell archivieren. Eine automatische Hintergrundarchivierung findet nicht statt.
+- **Favoriten & Schutz inaktiver Sitzungen**: Favoriten werden vom Host gespeichert und bleiben beim Archivieren oder Wiederherstellen erhalten. Die Bereinigung inaktiver Chats schließt Favoriten, die geöffnete Sitzung, laufende Sitzungen und ausstehende Aktionen automatisch aus; Favoriten lassen sich weiterhin manuell archivieren. Es ist kein stiller Hintergrundplaner eingebaut; für zeitgesteuerte Archivierung rufen Sie die oben genannten Werkzeuge per Sprache über das DSH-Automatisierungs-Plugin auf.
 - **Suchumfang**: Die Volltextsuche umfasst Benutzer- und Assistenten-Nachrichten und schließt Werkzeugausgaben, Anhänge, Reasoning und Systemnachrichten aus. Es gibt keinen persistenten Volltextindex; bei umfangreichen Verläufen empfiehlt sich eine Eingrenzung über Projekt, Datum oder Favoriten.
 - **Inhaltsergänzung für die Seitenleistensuche**: Die integrierte Suche prüft ganze Wort-Tokens ohne CJK-Segmentierung oder Wortteilsuche. Ist dieses Plugin aktiv und füllen offizielle Ergebnisse keine Seite (oder ist der Volltextindex deaktiviert), ergänzt es die Suche um exakte Teilstring-Treffer in bis zu den 200 zuletzt aktiven unarchivierten Standardsitzungen (ohne leere, Subagent- oder Nebensitzungen) innerhalb eines kurzen Zeitlimits; ältere Verläufe außerhalb dieses Fensters werden ggf. nicht durchsucht. Der Hinweis zum Eingrenzen bleibt bei Seitenüberschreitung erhalten; bei Fehlern wird still auf die offiziellen Ergebnisse zurückgegriffen.
 - **Stapelaktionen & Rückgängigmachen**: Stapel-Archivierung, -Wiederherstellung und -Löschung setzen bei einzelnen Fehlern fort und erlauben das gezielte Wiederholen fehlgeschlagener Einträge. **Archivierung rückgängig machen** ist nur verfügbar, solange die aktuelle Verwaltungsseite geöffnet bleibt. Endgültiges Löschen kann nicht rückgängig gemacht werden.

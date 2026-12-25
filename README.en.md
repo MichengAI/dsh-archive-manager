@@ -21,7 +21,7 @@
 
 > DSH Archive Manager is a community-maintained DeepSeek Harness (DSH) plugin, not an official DeepSeek AI product.
 
-This document describes **1.4.1**. See [Changelog](CHANGELOG.md) for published releases.
+This document describes **1.11.1**. See [Changelog](CHANGELOG.md) for published releases.
 
 ## Overview
 
@@ -31,6 +31,7 @@ Put inactive conversations away and find them again when needed, keeping everyda
 - **Archive & restore**: Archive individual chats, all chats in a workspace, or cross-project batches, and restore or restore-and-open sessions seamlessly.
 - **Full-text search & quick preview**: Search across conversation titles and message history together, combine project, favorites, and date-range filters with flexible sorting, and preview context in Markdown or highlighted source text without restoring.
 - **Favorites & idle cleanup**: Star important conversations and filter with **Favorites only**; preview and archive idle chats by day threshold while automatically protecting running tasks, pending interactions, and starred chats, with instant batch undo.
+- **Natural language & scheduled archiving**: Provides 4 built-in agent tools for normal chats and scheduled tasks with per-workspace idle thresholds, batch history, a 24-hour restore cooldown, and native DSH permission checks (without modifying the automation plugin).
 - **Sidebar actions & cross-workspace move**: Right-click workspace or session rows in the sidebar to favorite, archive, move standard sessions between workspaces, or copy/open workspace folders.
 - **Orphan subagent cleanup & permanent deletion**: Detect and clean up leftover subagents whose parent sessions were deleted externally, and permanently purge unwanted sessions and logs after confirmation.
 - **Multilingual & reverse proxy ready**: Supports all 8 built-in DeepSeek Harness languages, follows light/dark themes, and works behind path-prefixed reverse proxies.
@@ -114,15 +115,38 @@ Open **Sidebar → Plugins → `Archive Manager`** to configure:
 | **View or restore chats** | Click a title to read and continue chatting while keeping it archived; click restore or **More → Restore and open** to unarchive |
 | **Favorite chats** | Click the star on any row or use the sidebar context menu, then filter with **Favorites only** in the view menu |
 | **Clean up idle chats** | On **Unarchived**, set idle days (1–36,500), preview candidates, and confirm; use **Undo this archive** before closing or refreshing the page |
+| **Chat & scheduled archiving** | Use `archive_list`, `archive_sessions`, `archive_history`, and `archive_restore` from chat or scheduled tasks for per-workspace preview, archiving, and recovery |
 | **Move across workspaces** | Right-click a standard session in the sidebar and choose **Move to workspace** |
 | **Clean up orphan subagents** | When leftover subagents from externally deleted parent sessions are detected, click clean up in the organizer area to reclaim disk space |
 | **Rebuild missing list cache** | When sessions lack official list cache entries, click **Rebuild list cache** in the organizer area to read logs read-only and restore titles |
 | **Permanent delete** | Select sessions and click **Delete** (or use the sidebar context menu) to permanently purge logs and caches after confirmation |
 | **Copy session ID** | Choose **Copy session ID** from the **More** menu |
 
+### Natural language & scheduled archiving
+
+The plugin provides 4 built-in tools for standard chats and scheduled task main sessions (no built-in silent scheduler, and no changes required in the automation plugin):
+
+- **`archive_list`**: Read-only query for visible workspaces (`state: "workspaces"`), session lists (`unarchived` / `archived`), or idle candidates (`idle`, returning a temporary `planId` valid for 5 minutes with no writes).
+- **`archive_sessions`**: Safely archives sessions from a preview `planId`. If stopped early due to a protection read failure (`partial`/`notStarted`), replaying the same `planId` only returns the original batch result; call `archive_list(state="idle")` again to get a new `planId`.
+- **`archive_history`**: Inspects archive/restore batches created by chat or scheduled tasks, including source and restorable session IDs.
+- **`archive_restore`**: Previews (`mode: "preview"`) and executes (`mode: "execute"`) recovery by batch or session. Restored sessions enter a **24-hour cooldown** so they are not immediately re-archived.
+
+**Permissions & safety guards**:
+
+- `read-only`: Query and preview only; writes are denied.
+- `workspace-write`: Restricted to the caller session's own workspace and requires native approval before writing (unattended denials make no changes).
+- `Full access` (`danger-full-access`): Allows explicitly targeting any visible workspace and executes directly for scheduled tasks granted `Full access`.
+- **Protected automatically**: Favorited, pinned, open, running, awaiting-interaction, active-subagent, cooling-down, external IM, and automation sessions are skipped. Active work is never force-stopped, conversations are never permanently deleted, and sessions whose recent activity cannot be confirmed are conservatively skipped.
+
+**Scheduled task example** (create a task in the automation plugin with `Full access`; disable the task to pause it):
+
+```text
+First call archive_list(state="workspaces") to confirm workspace IDs, then preview and archive idle sessions with days=7 for workspace A and days=30 for workspace B, skip all other workspaces, and summarize the results and batch IDs.
+```
+
 ### Notes
 
-- **Favorites & idle protection**: Favorites are stored by the host and persist across archiving and restoring. Idle cleanup automatically excludes favorites, the open session, running sessions, and pending interactions; starred chats can still be archived manually. There is no automatic background archiving.
+- **Favorites & idle protection**: Favorites are stored by the host and persist across archiving and restoring. Idle cleanup automatically excludes favorites, the open session, running sessions, and pending interactions; starred chats can still be archived manually. There is no built-in silent background scheduler; for scheduled archiving, call the tools above via natural language in the DSH automation plugin.
 - **Search scope**: Full-text search covers user and assistant messages and excludes tool outputs, attachments, reasoning, and system messages. There is no persistent full-text index, so narrowing by project, date, or favorites helps on large histories.
 - **Content fallback for the host sidebar search**: The built-in sidebar search uses whole-token phrase matching without CJK segmentation or infix matching, so queries such as `侧边栏` or `side` can miss `自带的侧边栏` or `sidebar`. While enabled, this plugin supplements incomplete or disabled official sidebar search results with literal substring matches across up to the 200 most recently active unarchived standard sessions (excluding blank, subagent, and side sessions) within a short response time limit—older histories beyond that window or time limit are not scanned; it preserves the narrow-your-search indicator when results exceed the page limit and falls back silently to official results on failure.
 - **Batch actions & undo**: Batch archive, restore, and delete continue past individual failures and let you retry failed items only. **Undo this archive** is available only while the current management page remains open. Permanent deletion cannot be undone.

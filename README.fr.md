@@ -21,7 +21,7 @@
 
 > DSH Archive Manager est un plugin maintenu par la communauté pour DeepSeek Harness (DSH), et n'est pas un produit officiel de DeepSeek AI.
 
-Ce document décrit la version **1.4.1**. Consultez le [journal des modifications](CHANGELOG.md) pour les versions publiées.
+Ce document décrit la version **1.11.1**. Consultez le [journal des modifications](CHANGELOG.md) pour les versions publiées.
 
 ## Vue d'ensemble
 
@@ -31,6 +31,7 @@ Mettez de côté vos conversations inactives et retrouvez-les au besoin, pour un
 - **Archivage et restauration** : Archivez des discussions individuelles, des espaces de travail entiers ou des lots multi-projets, et restaurez ou reprenez vos sessions directement.
 - **Recherche plein texte et aperçu rapide** : Recherchez simultanément dans les titres et l'historique des messages, combinez filtres par projet, favoris et plage de dates avec tri flexible, et prévisualisez le contexte en Markdown ou texte source surligné sans restaurer.
 - **Favoris et nettoyage des inactifs** : Épinglez vos discussions importantes et filtrez via **Favoris uniquement** ; prévisualisez et archivez les discussions inactives selon un seuil de jours tout en protégeant les tâches en cours, les invites en attente et les favoris, avec annulation immédiate du lot.
+- **Archivage en langage naturel et planifié** : Intègre 4 outils pour les discussions et tâches planifiées avec seuils d'inactivité par espace, historique des lots, délai de 24 h après restauration et contrôle des permissions natives DSH (sans modifier le plugin d'automatisation).
 - **Actions dans la barre latérale et déplacement entre espaces** : Faites un clic droit sur les lignes d'espace de travail ou de session dans la barre latérale pour mettre en favori, archiver, déplacer une session standard vers un autre espace ou copier/ouvrir le dossier du projet.
 - **Nettoyage des sous-agents orphelins et suppression définitive** : Détectez et nettoyez les sous-agents résiduels dont la session mère a été supprimée en externe, et purgez définitivement les sessions et journaux indésirables après confirmation.
 - **Multilingue et compatible proxy inverse** : Prend en charge les 8 langues intégrées de DeepSeek Harness, suit le thème clair/sombre et fonctionne derrière un proxy inverse avec préfixe de chemin.
@@ -114,15 +115,38 @@ Ouvrez **Barre latérale → Plugins → `Archive Manager`** pour configurer :
 | **Consulter ou restaurer** | Cliquez sur le titre pour lire et poursuivre la discussion tout en la gardant archivée ; cliquez sur restaurer ou **Plus d'actions → Restaurer et ouvrir** |
 | **Mettre en favori** | Cliquez sur l'étoile de la ligne ou utilisez le menu contextuel, puis filtrez via **Favoris uniquement** |
 | **Nettoyer les inactives** | Dans **Non archivées**, définissez les jours d'inactivité (1–36 500), prévisualisez les candidats et confirmez ; utilisez **Annuler cet archivage** avant de fermer ou d'actualiser |
+| **Archivage via chat et planification** | Appelez `archive_list`, `archive_sessions`, `archive_history` et `archive_restore` depuis le chat ou une tâche planifiée pour prévisualiser, archiver et restaurer par espace |
 | **Déplacer entre espaces** | Faites un clic droit sur une session standard dans la barre latérale et choisissez **Déplacer vers l'espace de travail** |
 | **Nettoyer les sous-agents orphelins** | Lorsque des sous-agents dont la session mère a été supprimée en externe sont détectés, cliquez sur nettoyer dans le panneau d'organisation pour libérer l'espace disque |
 | **Reconstruire le cache de liste** | Si des entrées officielles de cache manquent, cliquez sur la carte de reconstruction pour relire les journaux en lecture seule et restaurer les titres |
 | **Suppression définitive** | Sélectionnez des sessions et cliquez sur **Supprimer** (ou via le menu contextuel) pour effacer définitivement journaux et caches après confirmation |
 | **Copier l'ID de session** | Choisissez **Copier l'ID de session** dans le menu **Plus d'actions** |
 
+### Archivage en langage naturel et planifié
+
+Le plugin propose 4 outils intégrés pour les discussions normales et les sessions principales des tâches planifiées (aucun planificateur silencieux intégré, aucune modification du plugin d'automatisation) :
+
+- **`archive_list`** : Consultation en lecture seule des espaces visibles (`state: "workspaces"`), des sessions (`unarchived` / `archived`) ou des candidats inactifs (`idle`, renvoie un `planId` temporaire valable 5 minutes sans écriture).
+- **`archive_sessions`** : Archive en toute sécurité depuis un `planId`. Si l'exécution s'arrête suite à une erreur de lecture des protections (`partial`/`notStarted`), rejouer le même `planId` renvoie uniquement le résultat d'origine ; rappelez `archive_list(state="idle")` pour obtenir un nouveau `planId`.
+- **`archive_history`** : Consulte les lots d'archivage/restauration créés par chat ou tâche planifiée, leur source et les identifiants encore restaurables.
+- **`archive_restore`** : Prévisualise (`mode: "preview"`) puis exécute (`mode: "execute"`) la restauration par lot ou session. Les sessions restaurées entrent dans un **délai de refroidissement de 24 heures** pour éviter un réarchivage immédiat.
+
+**Permissions et protections** :
+
+- `read-only` : Lecture et prévisualisation uniquement ; écriture refusée.
+- `workspace-write` : Limité à l'espace propre de la session avec approbation native requise avant écriture (aucune modification si refusé sans surveillance).
+- `Full access` (`danger-full-access`) : Permet de cibler explicitement tout espace visible et d'exécuter directement les tâches planifiées autorisées en `Full access`.
+- **Protections automatiques** : Favoris, épinglées, ouvertes, en cours, en attente d'interaction, sous-agents actifs, délai de 24 h, messageries externes et sessions d'automatisation elles-mêmes sont exclus. Aucune tâche n'est interrompue de force ni supprimée définitivement ; les sessions à activité récente incertaine sont ignorées par prudence.
+
+**Exemple avec les tâches planifiées** (créez la tâche avec `Full access` ; désactivez-la pour arrêter) :
+
+```text
+Appelle d'abord archive_list(state="workspaces") pour vérifier les identifiants, puis prévisualise et archive les sessions inactives avec days=7 pour l'espace A et days=30 pour l'espace B, ignore les autres espaces et résume les résultats et identifiants de lot.
+```
+
 ### Remarques
 
-- **Favoris et protection des inactives** : Les favoris sont stockés par l'hôte et conservés lors de l'archivage ou de la restauration. Le nettoyage des inactives exclut automatiquement les favoris, la session ouverte, les sessions en cours d'exécution et les interactions en attente ; les favoris restent archivables manuellement. Il n'y a pas d'archivage automatique en arrière-plan.
+- **Favoris et protection des inactives** : Les favoris sont stockés par l'hôte et conservés lors de l'archivage ou de la restauration. Le nettoyage des inactives exclut automatiquement les favoris, la session ouverte, les sessions en cours d'exécution et les interactions en attente ; les favoris restent archivables manuellement. Le plugin n'intègre pas de planificateur silencieux en arrière-plan ; pour planifier un archivage, appelez les outils ci-dessus en langage naturel depuis le plugin d'automatisation DSH.
 - **Portée de recherche** : La recherche plein texte porte sur les messages utilisateur et assistant, à l'exclusion des sorties d'outils, pièces jointes, raisonnements et messages système. Il n'existe pas d'index persistant : filtrer par projet, date ou favoris accélère les recherches sur les historiques volumineux.
 - **Complément de contenu pour la recherche latérale** : La recherche intégrée utilise une correspondance par mots entiers sans segmentation CJK ni sous-chaînes internes. Lorsque le plugin est activé et que les résultats officiels ne remplissent pas une page (ou que l'indexation est désactivée), il complète les résultats par correspondance littérale sur au plus les 200 sessions standard non archivées les plus récentes (hors sessions vides, sous-agents et auxiliaires) dans un court délai ; les conversations plus anciennes hors fenêtre peuvent ne pas être parcourues. L'invite invitant à affiner la recherche reste affichée au-delà d'une page et les résultats officiels sont conservés en cas d'erreur.
 - **Opérations par lot et annulation** : Les lots d'archivage, de restauration et de suppression poursuivent en cas d'échec individuel et permettent de réessayer uniquement les éléments en échec. **Annuler cet archivage** n'est disponible que tant que la page de gestion reste ouverte. La suppression définitive est irréversible.

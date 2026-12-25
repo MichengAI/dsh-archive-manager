@@ -21,7 +21,7 @@
 
 > DSH Archive Manager é um plugin mantido pela comunidade para o DeepSeek Harness (DSH), não sendo um produto oficial da DeepSeek AI.
 
-Este documento refere-se à versão **1.4.1**. Consulte o [registro de alterações](CHANGELOG.md) para versões publicadas.
+Este documento refere-se à versão **1.11.1**. Consulte o [registro de alterações](CHANGELOG.md) para versões publicadas.
 
 ## Visão geral
 
@@ -31,6 +31,7 @@ Guarde conversas inativas e recupere-as quando precisar, mantendo sua lista diá
 - **Arquivamento e restauração**: Arquive conversas individuais, espaços de trabalho inteiros ou lotes entre projetos, e restaure ou abra sessões diretamente.
 - **Busca em texto completo e pré-visualização rápida**: Pesquise simultaneamente em títulos e histórico de mensagens, combine filtros de projeto, favoritos e intervalo de datas com ordenação flexível, e visualize o contexto em Markdown ou texto destacado sem restaurar.
 - **Favoritos e limpeza de inativos**: Marque conversas importantes com estrela e filtre por **Apenas favoritas**; pré-visualize e arquive conversas ociosas por dias de inatividade protegendo automaticamente tarefas em execução, interações pendentes e favoritas, com opção imediata de desfazer.
+- **Arquivamento por linguagem natural e agendamento**: Inclui 4 ferramentas integradas para chats e tarefas agendadas com prazos diferentes por espaço de trabalho, histórico de lotes, período de espera de 24 h após restauração e permissões nativas do DSH (sem alterar o plugin de automação).
 - **Ações na barra lateral e movimentação entre espaços**: Clique com o botão direito nas linhas de espaço de trabalho ou sessão na barra lateral para favoritar, arquivar, mover sessões padrão para outro espaço de trabalho ou copiar/abrir a pasta do projeto.
 - **Limpeza de subagentes órfãos e exclusão permanente**: Detecte e remova subagentes residuais cuja sessão principal foi excluída externamente, e apague definitivamente sessões e registros indesejados após confirmação.
 - **Multilíngue e pronto para proxy reverso**: Compatível com todos os 8 idiomas integrados do DeepSeek Harness, acompanha o tema claro/escuro e funciona atrás de proxies reversos com prefixo de caminho.
@@ -114,15 +115,38 @@ Abra **Barra lateral → Plugins → `Archive Manager`** para configurar:
 | **Visualizar ou restaurar** | Clique no título para ler e continuar conversando mantendo arquivada; clique em restaurar ou **Mais ações → Restaurar e abrir** |
 | **Favoritar conversas** | Clique na estrela da linha ou use o menu de contexto, e filtre com **Apenas favoritas** |
 | **Limpar conversas inativas** | Em **Não arquivadas**, defina os dias de ociosidade (1–36.500), visualize os candidatos e confirme; use **Desfazer este arquivamento** antes de fechar ou recarregar |
+| **Arquivamento por chat e agendamento** | Use `archive_list`, `archive_sessions`, `archive_history` e `archive_restore` no chat ou em tarefas agendadas para pré-visualizar, arquivar e restaurar por espaço de trabalho |
 | **Mover entre espaços** | Clique com o botão direito em uma sessão padrão na barra lateral e escolha **Mover para espaço de trabalho** |
 | **Limpar subagentes órfãos** | Quando subagentes cujas sessões principais foram excluídas externamente forem detectados, clique para limpar no painel organizador e liberar espaço |
 | **Reconstruir cache de lista** | Quando faltarem entradas oficiais de cache, um cartão permitirá ler os registros em modo somente leitura e restaurar os títulos |
 | **Exclusão permanente** | Selecione as sessões e clique em **Excluir** (ou pelo menu de contexto) para apagar registros e caches após confirmação |
 | **Copiar ID da sessão** | Selecione **Copiar ID da sessão** no menu **Mais ações** |
 
+### Arquivamento por linguagem natural e agendamento
+
+O plugin oferece 4 ferramentas integradas para conversas normais e sessões principais de tarefas agendadas (sem agendador silencioso integrado nem alterações no plugin de automação):
+
+- **`archive_list`**: Consulta somente leitura de espaços visíveis (`state: "workspaces"`), listas de sessões (`unarchived` / `archived`) ou candidatos inativos (`idle`, retorna um `planId` temporário válido por 5 minutos sem gravar).
+- **`archive_sessions`**: Arquiva com segurança a partir de um `planId`. Se interrompido por falha ao ler proteções (`partial`/`notStarted`), repetir o mesmo `planId` retorna apenas o resultado original; chame `archive_list(state="idle")` novamente para gerar um novo `planId`.
+- **`archive_history`**: Consulta lotes de arquivamento/restauração criados por chat ou tarefas agendadas, sua origem e os IDs ainda restauráveis.
+- **`archive_restore`**: Pré-visualiza (`mode: "preview"`) e executa (`mode: "execute"`) a restauração por lote ou sessão. Sessões restauradas entram em um **período de espera de 24 horas** para evitar novo arquivamento imediato.
+
+**Permissões e proteções**:
+
+- `read-only`: Apenas consulta e pré-visualização; gravação bloqueada.
+- `workspace-write`: Restrito ao próprio espaço de trabalho da sessão e exige aprovação nativa antes de gravar (recusas sem supervisão não fazem alterações).
+- `Full access` (`danger-full-access`): Permite especificar explicitamente qualquer espaço visível e executar diretamente em tarefas agendadas com `Full access`.
+- **Proteção automática**: Favoritas, fixadas, abertas, em execução, aguardando interação, com subagentes ativos, em espera de 24 h, IM externas e sessões de automação são ignoradas. Tarefas nunca são encerradas à força nem excluídas permanentemente; sessões com atividade recente não confirmada são puladas por segurança.
+
+**Exemplo com tarefas agendadas** (crie a tarefa com permissão `Full access`; desative-a para pausar):
+
+```text
+Primeiro chame archive_list(state="workspaces") para confirmar os IDs, depois pré-visualize e arquive sessões inativas com days=7 para o espaço A e days=30 para o espaço B, ignore os demais espaços e resuma os resultados e batch IDs.
+```
+
 ### Notas
 
-- **Favoritos e proteção de inativos**: Favoritos são armazenados pelo host e preservados ao arquivar ou restaurar. A limpeza de inativos exclui automaticamente favoritos, a sessão aberta, sessões em execução e interações pendentes; conversas favoritas ainda podem ser arquivadas manualmente. Não há arquivamento automático em segundo plano.
+- **Favoritos e proteção de inativos**: Favoritos são armazenados pelo host e preservados ao arquivar ou restaurar. A limpeza de inativos exclui automaticamente favoritos, a sessão aberta, sessões em execução e interações pendentes; conversas favoritas ainda podem ser arquivadas manualmente. Não há agendador silencioso em segundo plano embutido; para arquivamento agendado, chame as ferramentas acima em linguagem natural pelo plugin de automação do DSH.
 - **Escopo de busca**: A busca em texto cobre mensagens de usuário e assistente, excluindo saídas de ferramentas, anexos, raciocínio e mensagens de sistema. Não há índice persistente; em históricos grandes, filtre primeiro por projeto, data ou favoritos.
 - **Complemento de conteúdo na busca da barra lateral**: A busca nativa usa correspondência de frases por palavra inteira sem segmentação CJK nem trechos internos. Com o plugin ativo, quando os resultados oficiais não completarem uma página (ou a indexação estiver desativada), ele complementa a busca com correspondência literal em até as 200 sessões padrão não arquivadas mais recentes (excluindo sessões vazias, subagentes e auxiliares) dentro de um curto limite de tempo; históricos mais antigos fora dessa janela podem não ser verificados. O aviso para refinar a busca é mantido acima de uma página, retornando silenciosamente ao resultado oficial em caso de falha.
 - **Ações em lote e desfazer**: Arquivamento, restauração e exclusão em lote continuam mesmo com falhas individuais e permitem repetir apenas os itens com erro. **Desfazer este arquivamento** só está disponível enquanto a página de gerenciamento permanecer aberta. A exclusão permanente não pode ser desfeita.

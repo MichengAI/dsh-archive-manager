@@ -21,7 +21,7 @@
 
 > DSH Archive Manager es un complemento mantenido por la comunidad para DeepSeek Harness (DSH), no un producto oficial de DeepSeek AI.
 
-Este documento corresponde a la versión **1.4.1**. Consulte el [historial de cambios](CHANGELOG.md) para versiones publicadas.
+Este documento corresponde a la versión **1.11.1**. Consulte el [historial de cambios](CHANGELOG.md) para versiones publicadas.
 
 ## Resumen de características
 
@@ -31,6 +31,7 @@ Guarde conversaciones inactivas y recupérelas cuando las necesite, manteniendo 
 - **Archivado y restauración**: Archive conversaciones individuales, espacios de trabajo completos o lotes entre proyectos, y restaure o abra sesiones directamente.
 - **Búsqueda de texto completo y vista previa rápida**: Busque simultáneamente en títulos e historial de mensajes, combine filtros de proyecto, favoritos y rango de fechas con ordenación flexible, y previsualice el contexto en Markdown o texto resaltado sin restaurar.
 - **Favoritos y limpieza de inactivos**: Marque chats importantes con estrella y filtre por **Solo favoritos**; previsualice y archive sesiones inactivas según días sin actividad protegiendo automáticamente tareas en curso, interacciones pendientes y favoritos, con deshacer inmediato del lote.
+- **Archivado con lenguaje natural y tareas programadas**: Incluye 4 herramientas integradas para chats y tareas programadas con días de inactividad por espacio de trabajo, historial de lotes, enfriamiento de 24 horas tras restaurar y permisos nativos de DSH (sin modificar el plugin de automatización).
 - **Acciones en la barra lateral y traslado entre espacios**: Haga clic derecho sobre filas de espacio de trabajo o sesión en la barra lateral para marcar como favorito, archivar, mover sesiones estándar a otro espacio de trabajo o copiar/abrir la carpeta del proyecto.
 - **Limpieza de subagentes huérfanos y eliminación definitiva**: Detecte y elimine subagentes residuales cuya sesión principal fue borrada externamente, y purgue de forma permanente sesiones y registros tras confirmar.
 - **Multilingüe y compatible con proxy inverso**: Compatible con los 8 idiomas integrados de DeepSeek Harness, sigue los temas claro/oscuro del sistema y funciona tras proxies inversos con prefijo de ruta.
@@ -114,15 +115,38 @@ Abra **Barra lateral → Plugins → `Archive Manager`** para ajustar:
 | **Ver o restaurar chats** | Haga clic en el título para leer y seguir conversando mientras permanece archivada; pulse restaurar o **Más acciones → Restaurar y abrir** para desarchivar |
 | **Marcar como favorito** | Haga clic en la estrella de la fila o use el menú contextual de la barra lateral, y filtre con **Solo favoritos** |
 | **Limpiar chats inactivos** | En **No archivados**, indique los días de inactividad (1–36.500), previsualice candidatos y confirme; use **Deshacer este archivado** antes de cerrar o recargar |
+| **Archivado por chat y programación** | Use `archive_list`, `archive_sessions`, `archive_history` y `archive_restore` en chats o tareas programadas para previsualizar, archivar y restaurar por espacio de trabajo |
 | **Mover entre espacios** | Haga clic derecho en una sesión estándar de la barra lateral y elija **Mover a espacio de trabajo** |
 | **Limpiar subagentes huérfanos** | Cuando se detecten subagentes de sesiones principales borradas externamente, pulse limpiar en el panel organizador para liberar espacio |
 | **Reconstruir caché de lista** | Si faltan entradas de caché oficial, aparecerá la tarjeta para reconstruir la caché leyendo los registros en modo solo lectura y restaurar títulos |
 | **Eliminación definitiva** | Seleccione sesiones y pulse **Eliminar** (o use el menú contextual) para borrar registros y cachés tras confirmar |
 | **Copiar ID de sesión** | Seleccione **Copiar ID de sesión** en el menú **Más acciones** |
 
+### Archivado con lenguaje natural y tareas programadas
+
+El complemento incluye 4 herramientas integradas para chats habituales y sesiones principales de tareas programadas (sin programador silencioso integrado ni cambios en el plugin de automatización):
+
+- **`archive_list`**: Consulta de solo lectura de espacios visibles (`state: "workspaces"`), listas de sesiones (`unarchived` / `archived`) o candidatos inactivos (`idle`, devuelve un `planId` temporal válido por 5 minutos sin escribir).
+- **`archive_sessions`**: Archiva de forma segura a partir de un `planId`. Si se detiene por un fallo al leer protecciones (`partial`/`notStarted`), repetir el mismo `planId` solo devuelve el resultado original; ejecute de nuevo `archive_list(state="idle")` para obtener un nuevo `planId`.
+- **`archive_history`**: Consulta lotes de archivado/restauración creados desde chat o tareas programadas, su origen y los IDs aún restaurables.
+- **`archive_restore`**: Previsualiza (`mode: "preview"`) y ejecuta (`mode: "execute"`) la restauración por lote o sesión. Las sesiones restauradas entran en un **periodo de enfriamiento de 24 horas** para evitar que se vuelvan a archivar de inmediato.
+
+**Permisos y protecciones**:
+
+- `read-only`: Solo consulta y vista previa; escrituras bloqueadas.
+- `workspace-write`: Limitado al espacio de trabajo propio de la sesión y sujeto a aprobación nativa antes de escribir (si se rechaza sin supervisión no se realizan cambios).
+- `Full access` (`danger-full-access`): Permite indicar explícitamente cualquier espacio visible y ejecutarse directamente en tareas programadas con `Full access`.
+- **Exclusión automática**: Se protegen favoritos, fijadas, abiertas, en ejecución, esperando interacción, con subagentes activos, en enfriamiento de 24 h, IM externas y las propias sesiones de automatización. Nunca detiene tareas a la fuerza ni elimina definitivamente; las sesiones cuya actividad reciente no pueda confirmarse se omiten de forma conservadora.
+
+**Ejemplo con tareas programadas** (cree la tarea con permiso `Full access`; desactívela para detenerla):
+
+```text
+Primero llama a archive_list(state="workspaces") para confirmar los IDs, luego previsualiza y archiva sesiones inactivas con days=7 en el espacio A y days=30 en el espacio B, omite los demás espacios y resume los resultados y batch IDs.
+```
+
 ### Notas
 
-- **Favoritos y protección de inactivos**: Los favoritos se guardan en el host y persisten tras archivar o restaurar. La limpieza de inactivos excluye automáticamente favoritos, la sesión abierta, sesiones en ejecución e interacciones pendientes; los favoritos aún pueden archivarse manualmente. No existe archivado automático en segundo plano.
+- **Favoritos y protección de inactivos**: Los favoritos se guardan en el host y persisten tras archivar o restaurar. La limpieza de inactivos excluye automáticamente favoritos, la sesión abierta, sesiones en ejecución e interacciones pendientes; los favoritos aún pueden archivarse manualmente. No incluye un programador silencioso integrado en segundo plano; para archivar de forma programada, invoque las herramientas anteriores con lenguaje natural desde el complemento de tareas programadas de DSH.
 - **Alcance de búsqueda**: La búsqueda de texto incluye mensajes de usuario y asistente, excluyendo salidas de herramientas, adjuntos, razonamiento y mensajes del sistema. No hay índice persistente de texto completo; en historiales extensos conviene filtrar primero por proyecto, fecha o favoritos.
 - **Complemento de contenido para la búsqueda en barra lateral**: La búsqueda integrada usa coincidencia de frases por palabra completa sin segmentación CJK ni subcadenas internas. Cuando esté activo el plugin y los resultados oficiales no completen una página (o la indexación esté deshabilitada), complementará los resultados buscando coincidencias literales en hasta las 200 sesiones estándar no archivadas más recientes (excluyendo sesiones en blanco, subagentes y laterales) dentro de un breve límite de tiempo; historiales más antiguos fuera de ese rango pueden no examinarse. Conserva el aviso para acotar la búsqueda si supera la página y vuelve silenciosamente al resultado oficial ante errores.
 - **Operaciones por lotes y deshacer**: El archivado, restauración y eliminación en lote continúan ante fallos individuales y permiten reintentar solo los elementos fallidos. **Deshacer este archivado** solo está disponible mientras la página de gestión permanezca abierta. La eliminación definitiva es irreversible.
