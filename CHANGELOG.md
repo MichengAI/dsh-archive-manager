@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.12.0] - 2026-12-25
+
+### Features
+
+- **Added a toggle for the four built-in archive chat tools** (#153):
+  - **Enable or disable on demand**: Added an **Enable archive chat tools** switch on the **Plugins → Archive Manager** detail page (enabled by default). Turning it off removes `archive_list`, `archive_sessions`, `archive_history`, and `archive_restore` from conversations immediately without restarting to reduce context usage; turning it back on restores them right away.
+  - **Manual panel unaffected**: Disabling the chat tools does not affect manual archiving, restoring, searching, favoriting, organizing, or existing batch history in the Archive Manager panel.
+
 ## [1.11.1] - 2026-12-25
 
 ### Features
