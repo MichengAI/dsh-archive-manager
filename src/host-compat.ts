@@ -80,7 +80,8 @@ export interface HostContext extends Omit<Context, "get" | "sessionPersistence" 
   emit(event: "api-session/removed", sessionId: string): void;
 }
 /** 已有插件使用的上游内部扩展点；集中声明并由宿主版本矩阵保护。 */
-export interface WorkspaceCompat extends Omit<WorkspaceRegistry, "archiveSession" | "unarchiveSession" | "environments"> {
+// 0.4.0-alpha.2 起宿主新增 deleteSession(id): Promise<readonly SessionId[]>，本插件对外契约固定返回 { deleted: true }，故一并 Omit 避免 TS2416/TS2425。
+export interface WorkspaceCompat extends Omit<WorkspaceRegistry, "archiveSession" | "unarchiveSession" | "deleteSession" | "environments"> {
   ctx: HostContext;
   host: { sessionPath?(id: string): string | undefined; candidateMatches?(id: string, path: string): boolean };
   headers: Map<string, Header>; sessionPaths?: Map<string, string>; missingSessionPaths?: Set<string>; invalidSessionPaths?: Set<string> | Map<string, string>;

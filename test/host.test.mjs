@@ -501,7 +501,11 @@ test("running sessions use the host activity gate", async () => {
 		return [{ kind: "turn" }];
 	};
 	env.ctx.parallel = async (name, request) => {
-		if (name === "workspace/session-stop") stopped.push([name, request.sessionId]);
+		if (name === "workspace/session-stop") {
+			// 0.4.0-alpha.2 起载荷改为 { sessionIds }，更早版本为 { sessionId }。
+			const ids = Array.isArray(request?.sessionIds) ? request.sessionIds : [request?.sessionId];
+			for (const id of ids) stopped.push([name, id]);
+		}
 	};
 	await assert.rejects(
 		registry.archiveSession(s1),

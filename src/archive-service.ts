@@ -804,7 +804,7 @@ export class ArchiveService {
       };
 
       // 契约依赖：宿主 archiveSession 在 workspace/session-activity waterfall 返回非空数组时必须抛错拒写
-      // （0.2.2-rc.1～0.4.0-alpha.1 均如此）；升级宿主时须复核，避免 skipReason/cancelled 在 catch 内失效。
+      // （0.2.2-rc.1～0.4.0-alpha.2 均如此）；升级宿主时须复核，避免 skipReason/cancelled 在 catch 内失效。
       try {
         await this.als.run(token, () => reg.archiveSession(SessionId(item.sessionId)));
       } catch (error) {

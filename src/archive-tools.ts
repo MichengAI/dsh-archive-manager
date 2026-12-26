@@ -4,7 +4,7 @@ import { ArchiveToolError, isExternalImSessionId } from "./archive-policy.js";
  * 4 个归档 Agent 工具按需挂载与卸载。
  *
  * - 不直接强依赖 `@deepseek-ai/dsh-tools`，输出符合 `dsh-tools` `assertToolDefinition` 校验的
- *   标准 JSON Schema ToolDefinition 对象，确保 0.2.2-rc.1～0.4.0-alpha.1 均无新增 peer 阻塞。
+ *   标准 JSON Schema ToolDefinition 对象，确保 0.2.2-rc.1～0.4.0-alpha.2 均无新增 peer 阻塞。
  * - 业务逻辑集中在 `ArchiveService`；本模块只做作用域过滤、挂载去重、错误序列化与逆序清理。
  */
 
