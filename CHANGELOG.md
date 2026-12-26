@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.12.1] - 2026-12-26
+
+### Compatibility
+
+- **Added compatibility with DeepSeek Harness `0.4.0-alpha.2`**:
+  - **Seamless coexistence with updated host APIs**: kept single-session deletion, workspace actions, plugin unloading rollback, and sidebar content search working smoothly alongside the host's updated workspace deletion and built-in full-text search capabilities, while preserving full compatibility with `0.2.x`, `0.3.x`, and `0.4.0-alpha.1` hosts.
+  - **Updated compatibility matrix and documentation**: verified milestone hosts now include `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5`, `0.4.0-alpha.1`, and `0.4.0-alpha.2`, and updated compatibility badges and notes across all 9 README files.
+
 ## [1.12.0] - 2026-12-25
 
 ### Features
