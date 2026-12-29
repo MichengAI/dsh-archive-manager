@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.12.3] - 2026-12-29
+
+### Compatibility
+
+- **Verified compatibility with DeepSeek Harness `0.4.0-rc.2`**:
+  - **Smooth operation on the release candidate**: confirmed that archiving, restoring, organizing, searching, and plugin management continue to work seamlessly alongside the updated `0.4.0-rc.2` host, while preserving full compatibility with `0.2.x`, `0.3.x`, and earlier `0.4.0` hosts.
+  - **Updated compatibility matrix and documentation**: verified milestone hosts now include `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5`, `0.4.0-alpha.1`, `0.4.0-alpha.2`, `0.4.0-rc.1`, and `0.4.0-rc.2`, with badges and version notes updated across all 9 README files.
+
 ## [1.12.2] - 2026-12-27
 
 ### Compatibility
