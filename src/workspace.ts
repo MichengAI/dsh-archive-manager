@@ -591,10 +591,14 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	/** 独立工作区归档域：只保存插件隐藏的工作区 ID 与归档时间，不改写官方工作区数据结构。 */
 	async archivedWorkspacesDomain() {
 		if (!this.archivedWorkspacesDomainPromise) {
-			this.archivedWorkspacesDomainPromise = this.ctx.storageDomain.open(archivedWorkspacesDomainSpec).then((domain) => {
+			const promise = this.ctx.storageDomain.open(archivedWorkspacesDomainSpec).then((domain) => {
 				this.ctx.effect(() => () => domain.close(), "archive-manager: 工作区归档存储关闭");
 				return domain;
-			}).catch((error) => { this.archivedWorkspacesDomainPromise = undefined; throw error; });
+			}).catch((error) => {
+				if (this.archivedWorkspacesDomainPromise === promise) this.archivedWorkspacesDomainPromise = undefined;
+				throw error;
+			});
+			this.archivedWorkspacesDomainPromise = promise;
 		}
 		return this.archivedWorkspacesDomainPromise;
 	}
@@ -754,10 +758,14 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	/** 独立收藏域不改变官方工作区数据结构；旧版本回退时可保留收藏。 */
 	async favoriteDomain() {
 		if (!this.favoriteDomainPromise) {
-			this.favoriteDomainPromise = this.ctx.storageDomain.open(favoriteDomainSpec).then((domain) => {
+			const promise = this.ctx.storageDomain.open(favoriteDomainSpec).then((domain) => {
 				this.ctx.effect(() => () => domain.close(), "archive-manager: 收藏存储关闭");
 				return domain;
-			}).catch((error) => { this.favoriteDomainPromise = undefined; throw error; });
+			}).catch((error) => {
+				if (this.favoriteDomainPromise === promise) this.favoriteDomainPromise = undefined;
+				throw error;
+			});
+			this.favoriteDomainPromise = promise;
 		}
 		return this.favoriteDomainPromise;
 	}
@@ -2156,6 +2164,8 @@ export function installArchiveWorkspace(registry: object): () => void {
 			else if (item.hadOwn) target[item.name] = item.previous;
 			else delete target[item.name];
 		}
+		Reflect.deleteProperty(target, "archivedWorkspacesDomainPromise");
+		Reflect.deleteProperty(target, "favoriteDomainPromise");
 		delete target[workspaceOverlay];
 	};
 }
