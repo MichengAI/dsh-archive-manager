@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.12.4] - 2026-12-30
+
+### Bug Fixes
+
+- **Fixed archive and favorite failures after installing, disabling, or uninstalling other plugins** (#155):
+  - **No more persistent "closed" errors after hot reloads**: Previously, if another plugin used workspace or favorite operations first and was later disabled, uninstalled, or hot-reloaded, archiving, creating workspaces, and favoriting could keep failing with `domain 'archive_manager_workspaces' is closed` or `domain 'archive_manager_favorites' is closed` until the entire app was restarted.
+  - **Continues working without restarts**: Workspace archiving, workspace creation, and session favorites now remain available after other plugins reload (as well as after disabling and re-enabling Archive Manager itself), and automatically recover if storage restarts.
+
 ## [1.12.3] - 2026-12-29
 
 ### Compatibility
