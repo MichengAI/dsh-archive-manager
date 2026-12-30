@@ -4,7 +4,7 @@ import type { ColdCacheSource } from "./cache-rebuild.js";
 import { cacheIdentity, cacheRebuildInput, cacheRebuildInvocations } from "./cache-rebuild-contract.js";
 import type { CacheDiagnosis, CacheRebuildResult } from "./cache-rebuild-contract.js";
 import { symbols } from "@deepseek-ai/cordis";
-import type { Domain, DomainGlobalSpec } from "@deepseek-ai/dsh-storage-domain";
+import type { Domain, DomainGlobalSpec, DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import type { TypertContribution } from "@deepseek-ai/dsh-typert-registry";
 import type { Header, HostContext, PersistenceCompat, SessionDataCompat, WorkspaceConstructor } from "./host-compat.js";
 import { record, errorMessage, errorCode, resolveWorkspaceMainDirectory } from "./contracts.js";
@@ -48,6 +48,417 @@ const archivedWorkspacesDomainSpec = defineDomain({
 	name: "archive_manager_workspaces", version: 1, tables: {},
 	global: { schema: archivedWorkspacesStateSchema as unknown as DomainGlobalSpec<ArchivedWorkspacesState>["schema"], initial: { archivedWorkspaces: [] as ArchivedWorkspaceEntry[] } },
 });
+
+type StorageDomainLike = {
+	open<S extends DomainSpec>(spec: S): Promise<Domain<S>>;
+};
+type ManagedDomainField = "archivedWorkspacesDomainPromise" | "favoriteDomainPromise";
+
+function rawRegistryObject<T extends object>(value: T): T {
+	const original = Reflect.get(value, symbols.original);
+	return original !== null && typeof original === "object" ? (original as T) : value;
+}
+
+function createDomainClosedError(name: string): Error & { code: "closed" } {
+	return Object.assign(new Error(`domain '${name}' is closed`), { code: "closed" as const });
+}
+
+function resolveStorageDomain(candidate: unknown): StorageDomainLike | undefined {
+	if (!candidate || typeof candidate !== "object") return undefined;
+	const ctx = candidate as { get?(name: string): unknown; storageDomain?: unknown };
+	let service: unknown;
+	if (typeof ctx.get === "function") {
+		try {
+			service = ctx.get("storageDomain");
+		} catch {
+			// 未注入或已释放的代理直接视为当前不可用，不向外泄露代理守卫异常。
+		}
+	}
+	if (!service && "storageDomain" in ctx) {
+		try {
+			service = ctx.storageDomain;
+		} catch {
+			return undefined;
+		}
+	}
+	if (service && typeof service === "object" && typeof (service as { open?: unknown }).open === "function") {
+		return service as StorageDomainLike;
+	}
+	return undefined;
+}
+
+function warnSafely(candidates: readonly unknown[], message: string): void {
+	for (const candidate of candidates) {
+		if (!candidate || typeof candidate !== "object") continue;
+		try {
+			const logger = (candidate as { logger?: { warn?(msg: string): void } }).logger;
+			if (typeof logger?.warn === "function") {
+				logger.warn(message);
+				return;
+			}
+		} catch {
+			// 已释放的 Cordis proxy 或异常 logger 不得阻断 best-effort 关闭路径。
+		}
+	}
+}
+
+async function closeDomainSafely(
+	domain: { close?(): Promise<void> | void } | undefined,
+	domainName: string,
+	warn?: (message: string) => void,
+): Promise<void> {
+	if (!domain || typeof domain.close !== "function") return;
+	try {
+		await domain.close();
+	} catch (error) {
+		// DomainImpl.close() 缓存失败的 disposal 且仅在关闭成功时释放 reserved，
+		// 后端 close 失败后需重挂 storageDomain facility 才能恢复；此处保持 best-effort 并记录警告。
+		warn?.(`archive-manager: failed to close storage domain '${domainName}': ${errorMessage(error)}`);
+	}
+}
+
+/**
+ * 按（原始 WorkspaceRegistry 实例, 域名）维护关闭排空链。
+ * 即使卸载后立即重挂（跨控制器实例），新代 open() 也会等待上一代 close() 或
+ * 迟到 resolve 的 in-flight open() 释放句柄后再重开，避免撞上 already-open。
+ */
+const domainDrainChains = new WeakMap<object, Map<string, Promise<void>>>();
+
+function getDrainChain(raw: object, name: string): Promise<void> {
+	return domainDrainChains.get(raw)?.get(name) ?? Promise.resolve();
+}
+
+function recordDrain(raw: object, name: string, work: Promise<void>): Promise<void> {
+	let byName = domainDrainChains.get(raw);
+	if (!byName) {
+		byName = new Map();
+		domainDrainChains.set(raw, byName);
+	}
+	const previous = byName.get(name) ?? Promise.resolve();
+	const settled = previous.then(() => work, () => work).then(() => undefined, () => undefined);
+	byName.set(name, settled);
+	void settled.then(() => {
+		if (byName?.get(name) === settled) byName.delete(name);
+	});
+	return settled;
+}
+
+interface ManagedDomainEntry<S extends DomainSpec> {
+	readonly storageIdentity: object;
+	readonly promise: Promise<Domain<S>>;
+	readonly settledForDrain: Promise<void>;
+	domain?: Domain<S>;
+	invalidated: boolean;
+}
+
+class ManagedDomainSlot<S extends DomainSpec> {
+	private generation = 0;
+	private disposed = false;
+	private active: ManagedDomainEntry<S> | undefined;
+
+	constructor(
+		private readonly raw: object,
+		private readonly spec: S,
+		private readonly field: ManagedDomainField,
+		private readonly resolveStorage: () => StorageDomainLike | undefined,
+		private readonly warn?: (message: string) => void,
+	) {}
+
+	private rawRecord(): Record<string, unknown> {
+		return this.raw as Record<string, unknown>;
+	}
+
+	private clearPromiseMirror(expected?: Promise<Domain<S>>): void {
+		const target = this.rawRecord();
+		if (expected === undefined || target[this.field] === expected) {
+			delete target[this.field];
+		}
+	}
+
+	open(): Promise<Domain<S>> {
+		if (this.disposed) {
+			return Promise.reject(createDomainClosedError(this.spec.name));
+		}
+		const storage = this.resolveStorage();
+		if (!storage) {
+			void this.invalidateActive();
+			return Promise.reject(new Error(`storageDomain service is unavailable for '${this.spec.name}'`));
+		}
+		const storageIdentity = rawRegistryObject(storage);
+		if (this.active) {
+			const mirrorChanged = this.rawRecord()[this.field] !== this.active.promise;
+			const storageChanged = this.active.storageIdentity !== storageIdentity;
+			if (!this.active.invalidated && !mirrorChanged && !storageChanged) {
+				return this.active.promise;
+			}
+			void this.invalidateActive();
+		}
+
+		const drainBeforeOpen = getDrainChain(this.raw, this.spec.name);
+		const myGen = ++this.generation;
+		let resolveDrain!: () => void;
+		const settledForDrain = new Promise<void>((resolve) => {
+			resolveDrain = resolve;
+		});
+
+		let entry!: ManagedDomainEntry<S>;
+		const promise = (async (): Promise<Domain<S>> => {
+			try {
+				await drainBeforeOpen;
+				if (this.disposed || this.generation !== myGen || entry.invalidated) {
+					throw createDomainClosedError(this.spec.name);
+				}
+				const domain = await storage.open(this.spec);
+				if (this.disposed || this.generation !== myGen || entry.invalidated) {
+					await closeDomainSafely(domain, this.spec.name, this.warn);
+					throw createDomainClosedError(this.spec.name);
+				}
+				entry.domain = domain;
+				return domain;
+			} catch (error) {
+				if (this.active === entry) {
+					this.active = undefined;
+					this.clearPromiseMirror(entry.promise);
+				}
+				throw error;
+			} finally {
+				resolveDrain();
+			}
+		})();
+
+		entry = {
+			storageIdentity,
+			promise,
+			settledForDrain,
+			invalidated: false,
+		};
+		this.active = entry;
+		this.rawRecord()[this.field] = promise;
+		return promise;
+	}
+
+	invalidateActive(onlyIfDomain?: unknown): Promise<void> {
+		const entry = this.active;
+		if (!entry) return getDrainChain(this.raw, this.spec.name);
+		if (onlyIfDomain !== undefined && entry.domain !== onlyIfDomain) {
+			return getDrainChain(this.raw, this.spec.name);
+		}
+		entry.invalidated = true;
+		this.generation += 1;
+		this.active = undefined;
+		this.clearPromiseMirror(entry.promise);
+		// 若 open() 仍在途，等待 settledForDrain（其内部会在迟到 resolve 后立即 close()）。
+		const work = entry.domain ? closeDomainSafely(entry.domain, this.spec.name, this.warn) : entry.settledForDrain;
+		return recordDrain(this.raw, this.spec.name, work);
+	}
+
+	invalidateIfStorageChanged(nextStorage: StorageDomainLike | undefined): Promise<void> {
+		const entry = this.active;
+		if (!entry) return getDrainChain(this.raw, this.spec.name);
+		if (!nextStorage || entry.storageIdentity !== rawRegistryObject(nextStorage)) {
+			return this.invalidateActive();
+		}
+		return Promise.resolve();
+	}
+
+	dispose(): Promise<void> {
+		this.disposed = true;
+		return this.invalidateActive();
+	}
+}
+
+export interface WorkspaceDomainController {
+	readonly disposed: boolean;
+	openArchivedWorkspaces(): Promise<Domain<typeof archivedWorkspacesDomainSpec>>;
+	openFavorites(): Promise<Domain<typeof favoriteDomainSpec>>;
+	invalidateArchivedWorkspacesIfMatches(domain: unknown): Promise<void>;
+	invalidateFavoritesIfMatches(domain: unknown): Promise<void>;
+	attachStorageContext(storageCtx: unknown): () => Promise<void>;
+	dispose(): Promise<void>;
+}
+
+const registryDomainControllers = new WeakMap<object, WorkspaceDomainController>();
+
+/**
+ * 为指定 WorkspaceRegistry 实例创建归属本插件/子类自身生命周期的双域控制器。
+ * 绝不把 domain.close() 挂在随机首个调用方的 Cordis proxy `this.ctx` 上。
+ */
+export function createWorkspaceDomainController(
+	registry: object,
+	options?: { ownerCtx?: unknown; logger?: { warn?(message: string): void } },
+): WorkspaceDomainController {
+	const raw = rawRegistryObject(registry);
+	const ownerCtx = options?.ownerCtx;
+	const explicitLoggerHolder = options?.logger ? { logger: options.logger } : undefined;
+	let attachedStorageCtx: unknown;
+	let lastStorageCtx: unknown;
+	let everAttachedStorageCtx = false;
+	let disposed = false;
+
+	const warn = (message: string) => {
+		let rawCtx: unknown;
+		try {
+			rawCtx = Reflect.get(raw, "ctx");
+		} catch {
+			rawCtx = undefined;
+		}
+		warnSafely([explicitLoggerHolder, ownerCtx, attachedStorageCtx, lastStorageCtx, rawCtx], message);
+	};
+
+	const resolveStorage = (): StorageDomainLike | undefined => {
+		if (attachedStorageCtx !== undefined) return resolveStorageDomain(attachedStorageCtx);
+		// storageDomain 经 inject 挂载后又被卸载时 fail-closed，避免回退抓取陈旧引用。
+		if (everAttachedStorageCtx) return undefined;
+		return resolveStorageDomain(ownerCtx) ?? resolveStorageDomain(Reflect.get(raw, "ctx"));
+	};
+
+	const archivedWorkspacesSlot = new ManagedDomainSlot(
+		raw,
+		archivedWorkspacesDomainSpec,
+		"archivedWorkspacesDomainPromise",
+		resolveStorage,
+		warn,
+	);
+	const favoritesSlot = new ManagedDomainSlot(
+		raw,
+		favoriteDomainSpec,
+		"favoriteDomainPromise",
+		resolveStorage,
+		warn,
+	);
+
+	const controller: WorkspaceDomainController = {
+		get disposed() {
+			return disposed;
+		},
+		openArchivedWorkspaces: () => archivedWorkspacesSlot.open(),
+		openFavorites: () => favoritesSlot.open(),
+		invalidateArchivedWorkspacesIfMatches: (domain) => archivedWorkspacesSlot.invalidateActive(domain),
+		invalidateFavoritesIfMatches: (domain) => favoritesSlot.invalidateActive(domain),
+		attachStorageContext(storageCtx: unknown) {
+			if (disposed) return () => Promise.resolve();
+			attachedStorageCtx = storageCtx;
+			lastStorageCtx = storageCtx;
+			everAttachedStorageCtx = true;
+			const nextStorage = resolveStorageDomain(storageCtx);
+			void archivedWorkspacesSlot.invalidateIfStorageChanged(nextStorage);
+			void favoritesSlot.invalidateIfStorageChanged(nextStorage);
+
+			let detached: Promise<void> | undefined;
+			return () => {
+				if (detached) return detached;
+				if (attachedStorageCtx === storageCtx) {
+					attachedStorageCtx = undefined;
+				}
+				detached = Promise.all([
+					archivedWorkspacesSlot.invalidateActive(),
+					favoritesSlot.invalidateActive(),
+				]).then(() => undefined);
+				return detached;
+			};
+		},
+		dispose() {
+			disposed = true;
+			attachedStorageCtx = undefined;
+			if (registryDomainControllers.get(raw) === controller) {
+				registryDomainControllers.delete(raw);
+			}
+			return Promise.all([
+				archivedWorkspacesSlot.dispose(),
+				favoritesSlot.dispose(),
+			]).then(() => undefined);
+		},
+	};
+	return controller;
+}
+
+function requireActiveDomainController(registry: object, specName: string): WorkspaceDomainController {
+	const controller = registryDomainControllers.get(rawRegistryObject(registry));
+	if (!controller || controller.disposed) throw createDomainClosedError(specName);
+	return controller;
+}
+
+/**
+ * 统一在控制器仍存活且未被新一代挂载替换的前提下执行域操作：
+ * 取域或操作阶段遇公共错误码 `closed` 时最多重开重试一次，避免卸载排队调用
+ * 退化为 `TypeError` 或因外部 `closeAll()` / 镜像清空导致假失败。
+ */
+async function runWithManagedDomain<S extends DomainSpec, T>(
+	registry: object,
+	specName: string,
+	open: (controller: WorkspaceDomainController) => Promise<Domain<S>>,
+	invalidateIfMatches: (controller: WorkspaceDomainController, domain: unknown) => Promise<void>,
+	operation: (domain: Domain<S>) => Promise<T> | T,
+): Promise<T> {
+	const raw = rawRegistryObject(registry);
+	const controller = requireActiveDomainController(raw, specName);
+	let retried = false;
+	while (true) {
+		if (controller.disposed || registryDomainControllers.get(raw) !== controller) {
+			throw createDomainClosedError(specName);
+		}
+		let domain: Domain<S> | undefined;
+		try {
+			domain = await open(controller);
+			return await operation(domain);
+		} catch (error) {
+			if (
+				retried ||
+				errorCode(error) !== "closed" ||
+				controller.disposed ||
+				registryDomainControllers.get(raw) !== controller
+			) {
+				throw error;
+			}
+			retried = true;
+			if (domain !== undefined) {
+				await invalidateIfMatches(controller, domain);
+			}
+		}
+	}
+}
+
+function readArchivedWorkspacesRaw(domain: Domain<typeof archivedWorkspacesDomainSpec>): ArchivedWorkspacesState {
+	const raw = domain.global.get() as unknown as Record<string, unknown> | undefined;
+	if (raw !== null && typeof raw === "object" && !Array.isArray(raw) && raw.archivedWorkspaces === undefined) {
+		return { archivedWorkspaces: [] };
+	}
+	return archivedWorkspacesStateSchema.parse(raw);
+}
+
+function pruneArchivedWorkspaces(
+	registry: { requireState(): { workspaceIds: readonly string[] } },
+	entries: readonly ArchivedWorkspaceEntry[],
+): ArchivedWorkspaceEntry[] {
+	const validIds = new Set(registry.requireState().workspaceIds);
+	return entries.filter((entry) => validIds.has(entry.workspaceId));
+}
+
+function runWithArchivedWorkspacesDomain<T>(
+	registry: object,
+	operation: (domain: Domain<typeof archivedWorkspacesDomainSpec>) => Promise<T> | T,
+): Promise<T> {
+	return runWithManagedDomain(
+		registry,
+		archivedWorkspacesDomainSpec.name,
+		(controller) => controller.openArchivedWorkspaces(),
+		(controller, domain) => controller.invalidateArchivedWorkspacesIfMatches(domain),
+		operation,
+	);
+}
+
+function runWithFavoriteDomain<T>(
+	registry: object,
+	operation: (domain: Domain<typeof favoriteDomainSpec>) => Promise<T> | T,
+): Promise<T> {
+	return runWithManagedDomain(
+		registry,
+		favoriteDomainSpec.name,
+		(controller) => controller.openFavorites(),
+		(controller, domain) => controller.invalidateFavoritesIfMatches(domain),
+		operation,
+	);
+}
 //#region lib/types/index.js
 /**
  * dsh-archive-manager 宿主侧归档会话管理。
@@ -587,86 +998,80 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		this.typertRemote = bindTypertRemote(this, this.name);
 		for (const method of ARCHIVE_REMOTE_METHODS) markRemoteMethod(this, method);
 		registerHostRemote(this.ctx);
+		const domainController = createWorkspaceDomainController(this, { ownerCtx: this.ctx });
+		registryDomainControllers.set(this, domainController);
+		if (typeof this.ctx.effect === "function") {
+			this.ctx.effect(() => () => domainController.dispose(), "archive-manager: 域存储关闭");
+		}
 	}
 	/** 独立工作区归档域：只保存插件隐藏的工作区 ID 与归档时间，不改写官方工作区数据结构。 */
 	async archivedWorkspacesDomain() {
-		if (!this.archivedWorkspacesDomainPromise) {
-			this.archivedWorkspacesDomainPromise = this.ctx.storageDomain.open(archivedWorkspacesDomainSpec).then((domain) => {
-				this.ctx.effect(() => () => domain.close(), "archive-manager: 工作区归档存储关闭");
-				return domain;
-			}).catch((error) => { this.archivedWorkspacesDomainPromise = undefined; throw error; });
-		}
-		return this.archivedWorkspacesDomainPromise;
-	}
-	private readArchivedWorkspacesRaw(domain: Domain<typeof archivedWorkspacesDomainSpec>): ArchivedWorkspacesState {
-		const raw = domain.global.get() as unknown as Record<string, unknown> | undefined;
-		if (raw !== null && typeof raw === "object" && !Array.isArray(raw) && raw.archivedWorkspaces === undefined) {
-			return { archivedWorkspaces: [] };
-		}
-		return archivedWorkspacesStateSchema.parse(raw);
-	}
-	private pruneArchivedWorkspaces(entries: readonly ArchivedWorkspaceEntry[]): ArchivedWorkspaceEntry[] {
-		const validIds = new Set(this.requireState().workspaceIds);
-		return entries.filter((entry) => validIds.has(entry.workspaceId));
+		return requireActiveDomainController(this, archivedWorkspacesDomainSpec.name).openArchivedWorkspaces();
 	}
 	async archivedWorkspaces(): Promise<ArchivedWorkspacesState> {
 		return this.enqueueOperation(async () => {
-			const domain = await this.archivedWorkspacesDomain();
-			const state = this.readArchivedWorkspacesRaw(domain);
-			const kept = this.pruneArchivedWorkspaces(state.archivedWorkspaces);
-			if (kept.length !== state.archivedWorkspaces.length) {
-				await domain.global.set({ archivedWorkspaces: kept });
-			}
-			return { archivedWorkspaces: kept };
+			return runWithArchivedWorkspacesDomain(this, async (domain) => {
+				const state = readArchivedWorkspacesRaw(domain);
+				const kept = pruneArchivedWorkspaces(this, state.archivedWorkspaces);
+				if (kept.length !== state.archivedWorkspaces.length) {
+					await domain.global.set({ archivedWorkspaces: kept });
+				}
+				return { archivedWorkspaces: kept };
+			});
 		});
 	}
 	/** 内部只读快照：不修剪、不写回、不广播；读取失败直接抛错。 */
 	async archivedWorkspacesReadOnly(): Promise<ArchivedWorkspacesState> {
-		const domain = await this.archivedWorkspacesDomain();
-		const state = this.readArchivedWorkspacesRaw(domain);
-		return { archivedWorkspaces: state.archivedWorkspaces.map((entry) => ({ ...entry })) };
+		return runWithArchivedWorkspacesDomain(this, async (domain) => {
+			const state = readArchivedWorkspacesRaw(domain);
+			return { archivedWorkspaces: state.archivedWorkspaces.map((entry) => ({ ...entry })) };
+		});
 	}
 	async archiveWorkspace(input: unknown): Promise<ArchivedWorkspacesState> {
 		const { workspaceId } = workspaceArchiveInputSchema.parse(input);
 		return this.enqueueOperation(async () => {
+			requireActiveDomainController(this, archivedWorkspacesDomainSpec.name);
 			if (!this.requireState().workspaceIds.includes(workspaceId) || this.get(workspaceId as never) === undefined) {
 				throw new Error(`工作区不存在: ${workspaceId}`);
 			}
-			const domain = await this.archivedWorkspacesDomain();
-			const state = this.readArchivedWorkspacesRaw(domain);
-			const kept = this.pruneArchivedWorkspaces(state.archivedWorkspaces);
-			if (!kept.some((entry) => entry.workspaceId === workspaceId)) {
-				kept.push({ workspaceId, archivedAt: Date.now() });
-			}
-			const next = archivedWorkspacesStateSchema.parse({ archivedWorkspaces: kept });
-			await domain.global.set(next);
-			return next;
+			return runWithArchivedWorkspacesDomain(this, async (domain) => {
+				const state = readArchivedWorkspacesRaw(domain);
+				const kept = pruneArchivedWorkspaces(this, state.archivedWorkspaces);
+				if (!kept.some((entry) => entry.workspaceId === workspaceId)) {
+					kept.push({ workspaceId, archivedAt: Date.now() });
+				}
+				const next = archivedWorkspacesStateSchema.parse({ archivedWorkspaces: kept });
+				await domain.global.set(next);
+				return next;
+			});
 		});
 	}
 	async unarchiveWorkspace(input: unknown): Promise<ArchivedWorkspacesState> {
 		const { workspaceId } = workspaceArchiveInputSchema.parse(input);
 		return this.enqueueOperation(async () => {
-			const domain = await this.archivedWorkspacesDomain();
-			const state = this.readArchivedWorkspacesRaw(domain);
-			const kept = this.pruneArchivedWorkspaces(state.archivedWorkspaces);
-			const filtered = kept.filter((entry) => entry.workspaceId !== workspaceId);
-			const next = archivedWorkspacesStateSchema.parse({ archivedWorkspaces: filtered });
-			if (filtered.length !== state.archivedWorkspaces.length) {
-				await domain.global.set(next);
-			}
-			return next;
+			return runWithArchivedWorkspacesDomain(this, async (domain) => {
+				const state = readArchivedWorkspacesRaw(domain);
+				const kept = pruneArchivedWorkspaces(this, state.archivedWorkspaces);
+				const filtered = kept.filter((entry) => entry.workspaceId !== workspaceId);
+				const next = archivedWorkspacesStateSchema.parse({ archivedWorkspaces: filtered });
+				if (filtered.length !== state.archivedWorkspaces.length) {
+					await domain.global.set(next);
+				}
+				return next;
+			});
 		});
 	}
 	async unarchiveWorkspaceIfArchived(workspaceId: string): Promise<boolean> {
 		return this.enqueueOperation(async () => {
-			const domain = await this.archivedWorkspacesDomain();
-			const state = this.readArchivedWorkspacesRaw(domain);
-			if (!state.archivedWorkspaces.some((entry) => entry.workspaceId === workspaceId)) {
-				return false;
-			}
-			const kept = this.pruneArchivedWorkspaces(state.archivedWorkspaces).filter((entry) => entry.workspaceId !== workspaceId);
-			await domain.global.set(archivedWorkspacesStateSchema.parse({ archivedWorkspaces: kept }));
-			return true;
+			return runWithArchivedWorkspacesDomain(this, async (domain) => {
+				const state = readArchivedWorkspacesRaw(domain);
+				if (!state.archivedWorkspaces.some((entry) => entry.workspaceId === workspaceId)) {
+					return false;
+				}
+				const kept = pruneArchivedWorkspaces(this, state.archivedWorkspaces).filter((entry) => entry.workspaceId !== workspaceId);
+				await domain.global.set(archivedWorkspacesStateSchema.parse({ archivedWorkspaces: kept }));
+				return true;
+			});
 		});
 	}
 	override async create(path: string, title?: string) {
@@ -753,46 +1158,45 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	}
 	/** 独立收藏域不改变官方工作区数据结构；旧版本回退时可保留收藏。 */
 	async favoriteDomain() {
-		if (!this.favoriteDomainPromise) {
-			this.favoriteDomainPromise = this.ctx.storageDomain.open(favoriteDomainSpec).then((domain) => {
-				this.ctx.effect(() => () => domain.close(), "archive-manager: 收藏存储关闭");
-				return domain;
-			}).catch((error) => { this.favoriteDomainPromise = undefined; throw error; });
-		}
-		return this.favoriteDomainPromise;
+		return requireActiveDomainController(this, favoriteDomainSpec.name).openFavorites();
 	}
 	/** 返回宿主保存的收藏；读取时清理已确认不存在的会话。 */
 	async favoriteSessions() {
+		const checkArtifactMissing = this.sessionArtifactMissing;
 		return this.enqueueOperation(async () => {
-			const domain = await this.favoriteDomain();
-			const state = favoriteStateSchema.parse(domain.global.get());
-			const kept = [];
-			for (const id of state.favoriteSessionIds) {
-				// 实时会话可能尚未落盘；索引未知或读取失败都不能作为永久删除依据。
-				if (this.ctx.get("sessions")?.get(id) !== undefined || !(await this.sessionArtifactMissing(id))) kept.push(id);
-			}
-			if (kept.length !== state.favoriteSessionIds.length) await domain.global.set({ favoriteSessionIds: kept });
-			return { favoriteSessionIds: kept };
+			return runWithFavoriteDomain(this, async (domain) => {
+				const state = favoriteStateSchema.parse(domain.global.get());
+				const kept = [];
+				for (const id of state.favoriteSessionIds) {
+					// 实时会话可能尚未落盘；索引未知或读取失败都不能作为永久删除依据。
+					if (this.ctx.get("sessions")?.get(id) !== undefined || !(await checkArtifactMissing.call(this, id))) kept.push(id);
+				}
+				if (kept.length !== state.favoriteSessionIds.length) await domain.global.set({ favoriteSessionIds: kept });
+				return { favoriteSessionIds: kept };
+			});
 		});
 	}
 	/** 内部只读快照：不修剪、不写回、不广播；收藏域损坏或读取失败直接抛错。 */
 	async favoriteSessionsReadOnly(): Promise<{ favoriteSessionIds: string[] }> {
-		const domain = await this.favoriteDomain();
-		const state = favoriteStateSchema.parse(domain.global.get());
-		return { favoriteSessionIds: [...state.favoriteSessionIds] };
+		return runWithFavoriteDomain(this, async (domain) => {
+			const state = favoriteStateSchema.parse(domain.global.get());
+			return { favoriteSessionIds: [...state.favoriteSessionIds] };
+		});
 	}
 	/** 设置单条收藏，串行写入避免不同浏览器相互覆盖。 */
 	async setSessionFavorite(input: unknown) {
 		const { sessionId, favorite } = favoriteInputSchema.parse(input);
 		return this.enqueueOperation(async () => {
+			requireActiveDomainController(this, favoriteDomainSpec.name);
 			if (favorite && !(await this.sessionKnown(sessionId))) throw new Error("会话不存在，无法收藏");
-			const domain = await this.favoriteDomain();
-			const state = favoriteStateSchema.parse(domain.global.get());
-			const ids = new Set(state.favoriteSessionIds);
-			if (favorite) ids.add(sessionId); else ids.delete(sessionId);
-			const next = favoriteStateSchema.parse({ favoriteSessionIds: [...ids] });
-			await domain.global.set(next);
-			return next;
+			return runWithFavoriteDomain(this, async (domain) => {
+				const state = favoriteStateSchema.parse(domain.global.get());
+				const ids = new Set(state.favoriteSessionIds);
+				if (favorite) ids.add(sessionId); else ids.delete(sessionId);
+				const next = favoriteStateSchema.parse({ favoriteSessionIds: [...ids] });
+				await domain.global.set(next);
+				return next;
+			});
 		});
 	}
 	/**
@@ -2094,16 +2498,24 @@ function bindOverlayRemote(registry: object): () => void {
 		Reflect.deleteProperty(raw, "typertRemote");
 	};
 }
+export interface InstallArchiveWorkspaceOptions {
+	domainController?: WorkspaceDomainController;
+	ownerCtx?: unknown;
+}
 /**
  * 把归档能力装到官方 `workspaceRegistry` 实例上。
  * 不替换服务对象，因此停用时卸下后，已持有该实例的 workspaceController 仍能创建工作区。
  */
-export function installArchiveWorkspace(registry: object): () => void {
+export function installArchiveWorkspace(registry: object, options?: InstallArchiveWorkspaceOptions): () => Promise<void> {
 	const overlay = registry as WorkspaceOverlayHost;
-	if (overlay[workspaceOverlay] === true) return () => {};
+	if (overlay[workspaceOverlay] === true) return () => Promise.resolve();
 	// 本插件子类入口（`./workspace`）已在构造函数里装好，不重复叠加。
-	if (registry instanceof ArchiveWorkspaceRegistry) return () => {};
+	if (registry instanceof ArchiveWorkspaceRegistry) return () => Promise.resolve();
+	const raw = rawRegistryObject(registry);
 	const target = overlay as WorkspaceOverlayHost & Record<string, unknown>;
+	const rawTarget = raw as Record<string, unknown>;
+	const beforeWsPromise = Object.getOwnPropertyDescriptor(rawTarget, "archivedWorkspacesDomainPromise");
+	const beforeFavPromise = Object.getOwnPropertyDescriptor(rawTarget, "favoriteDomainPromise");
 	const restoreRemote = bindOverlayRemote(registry);
 	const originalUnarchive = target.unarchiveSession as (this: object, id: string) => Promise<unknown>;
 	const unarchiveDescriptor = Object.getOwnPropertyDescriptor(target, "unarchiveSession");
@@ -2145,9 +2557,13 @@ export function installArchiveWorkspace(registry: object): () => void {
 		copiedMethods.push(name);
 	}
 	const restoreMarkers = markOverlayMethods(registry, ARCHIVE_REMOTE_METHODS.filter((method) => copiedMethods.includes(method)));
+	const domainController = options?.domainController ?? createWorkspaceDomainController(raw, { ownerCtx: options?.ownerCtx });
+	registryDomainControllers.set(raw, domainController);
 	target[workspaceOverlay] = true;
+	let disposePromise: Promise<void> | undefined;
 	return () => {
-		if (target[workspaceOverlay] !== true) return;
+		if (disposePromise) return disposePromise;
+		if (target[workspaceOverlay] !== true) return Promise.resolve();
 		restoreMarkers();
 		restoreRemote();
 		for (const item of restoredMethods.reverse()) {
@@ -2157,6 +2573,13 @@ export function installArchiveWorkspace(registry: object): () => void {
 			else delete target[item.name];
 		}
 		delete target[workspaceOverlay];
+		// 先同步标记 disposed、注销控制器并把关闭/排空挂入屏障，再异步等待域句柄释放。
+		disposePromise = domainController.dispose();
+		if (beforeWsPromise === undefined) delete rawTarget.archivedWorkspacesDomainPromise;
+		else Object.defineProperty(rawTarget, "archivedWorkspacesDomainPromise", beforeWsPromise);
+		if (beforeFavPromise === undefined) delete rawTarget.favoriteDomainPromise;
+		else Object.defineProperty(rawTarget, "favoriteDomainPromise", beforeFavPromise);
+		return disposePromise;
 	};
 }
 export { ArchiveWorkspaceRegistry, ArchiveWorkspaceRegistry as default };

@@ -1,5 +1,5 @@
 import type { Context } from "@deepseek-ai/cordis";
-import { bindArchiveManagerRemote, installArchiveWorkspace } from "./workspace.js";
+import { bindArchiveManagerRemote, createWorkspaceDomainController, installArchiveWorkspace } from "./workspace.js";
 import { installSessionLifecycle } from "./session-lifecycle.js";
 import { ArchiveService } from "./archive-service.js";
 import { installArchiveTools } from "./archive-tools.js";
@@ -27,7 +27,8 @@ type ToolsHostLike = {
 
 async function apply(ctx: Context, options?: HostInstallOptions) {
 	const registry = ctx.workspaceRegistry;
-	const uninstallWorkspace = installArchiveWorkspace(registry);
+	const domainController = createWorkspaceDomainController(registry, { ownerCtx: ctx });
+	const uninstallWorkspace = installArchiveWorkspace(registry, { domainController });
 	let alive = true;
 	let unbindRemote = () => {};
 	let uninstallLifecycle = () => {};
@@ -110,6 +111,7 @@ async function apply(ctx: Context, options?: HostInstallOptions) {
 	}
 
 	const mountArchiveService = (hostCtx: Context) => {
+		const detachStorage = domainController.attachStorageContext(hostCtx);
 		const localService = ArchiveService.createLazy(
 			hostCtx as unknown as {
 				get(name: string): unknown;
@@ -129,7 +131,10 @@ async function apply(ctx: Context, options?: HostInstallOptions) {
 				unmountTools();
 			}
 			if (!disposePromise) {
-				disposePromise = localService.dispose();
+				disposePromise = Promise.all([
+					localService.dispose(),
+					detachStorage(),
+				]).then(() => undefined);
 			}
 			return disposePromise;
 		};
@@ -157,6 +162,7 @@ async function apply(ctx: Context, options?: HostInstallOptions) {
 
 	const dispose = async () => {
 		alive = false;
+		let workspaceClosing: Promise<void> = Promise.resolve();
 		try {
 			unbindRemote();
 		} finally {
@@ -171,13 +177,19 @@ async function apply(ctx: Context, options?: HostInstallOptions) {
 					} finally {
 						try {
 							stopServiceFiber?.();
-							await disposeArchiveService();
 						} finally {
 							try {
 								runUninstallLifecycle();
 							} finally {
-								uninstallWorkspace();
+								// 先同步卸下 overlay、恢复宿主方法并把关闭排空挂入屏障，
+								// 避免异步排空期间立即重挂时被旧 overlay 挡住或反被旧卸载摘掉。
+								workspaceClosing = uninstallWorkspace();
 							}
+						}
+						try {
+							await disposeArchiveService();
+						} finally {
+							await workspaceClosing;
 						}
 					}
 				}
