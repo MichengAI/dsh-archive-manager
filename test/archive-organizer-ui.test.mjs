@@ -2,7 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createOrganizerPanel, organizerZh } from "../src/archive-organizer-ui.ts";
+import {
+  createOrganizerPanel,
+  organizerZh,
+  organizerEn,
+  organizerRu,
+  organizerJa,
+  organizerEs,
+  organizerFr,
+  organizerDe,
+  organizerPt,
+} from "../src/archive-organizer-ui.ts";
 const Panel = createOrganizerPanel(React);
 const props = { t: key => organizerZh[key] ?? key, ready: true, busy: false, days: 30, count: 0, undoCount: 0 };
 test("已归档页没有空闲置整理框或重复的收藏筛选", () => {
@@ -36,7 +46,7 @@ test("删除结果独立于闲置整理区域并保留失败重试", () => {
   assert.doesNotMatch(html, /闲置天数|预览闲置归档/);
 });
 
-test("OrganizerPanel: 发现孤儿子代理时展示清理卡片并响应清理点击", () => {
+test("OrganizerPanel: 发现无主孤儿会话时展示清理卡片并覆盖子代理与侧边对话", () => {
   let cleaned = 0;
   const t = (key, values) => {
     let text = organizerZh[key] ?? key;
@@ -51,9 +61,32 @@ test("OrganizerPanel: 发现孤儿子代理时展示清理卡片并响应清理�
     orphanSizeBytes: 2048,
     onCleanOrphans: () => { cleaned++; }
   }));
-  assert.match(html, /发现 3 个无主孤儿子代理/);
+  assert.match(html, /发现 3 个无主孤儿会话/);
+  assert.match(html, /子代理或侧边对话/);
   assert.match(html, /清理全部孤儿/);
   assert.match(html, /2.0 KB/);
+});
+
+test("OrganizerPanel: 8 种语言的孤儿清理文案均涵盖侧边对话且不狭义限定为子代理", () => {
+  const locales = [
+    ["zh", organizerZh, /子代理或侧边对话/, /会话/],
+    ["en", organizerEn, /subagents or side chats/i, /sessions/i],
+    ["ru", organizerRu, /подагенты и боковые чаты/i, /сессий/i],
+    ["ja", organizerJa, /サブエージェントやサイドチャット/, /セッション/],
+    ["es", organizerEs, /subagentes o chats laterales/i, /sesiones/i],
+    ["fr", organizerFr, /sous-agents ou discussions latérales/i, /sessions/i],
+    ["de", organizerDe, /Subagenten oder Side-Chats/i, /Sitzungen/i],
+    ["pt", organizerPt, /subagentes ou chats laterais/i, /sessões/i],
+  ];
+  for (const [name, dict, descPattern, sessionPattern] of locales) {
+    assert.match(dict["organizer.orphanTitle"], sessionPattern, `${name} orphanTitle 应泛化为会话`);
+    assert.match(dict["organizer.orphanTitle"], /\{n\}/, `${name} orphanTitle 必须保留 {n} 占位符`);
+    assert.match(dict["organizer.orphanDesc"], descPattern, `${name} orphanDesc 应涵盖子代理和侧边对话`);
+    assert.match(dict["organizer.orphanDesc"], /\{size\}/, `${name} orphanDesc 必须保留 {size} 占位符`);
+    assert.match(dict["organizer.orphanCleanSuccess"], sessionPattern, `${name} orphanCleanSuccess 应泛化为会话`);
+    assert.match(dict["organizer.orphanCleanSuccess"], /\{n\}/, `${name} orphanCleanSuccess 必须保留 {n} 占位符`);
+    assert.doesNotMatch(dict["organizer.cleanOrphans"], /サブエージェント/, `${name} cleanOrphans 不应写死子代理`);
+  }
 });
 
 test("OrganizerPanel: 展示已删除工作区残留卡片，区分失效目录与仍在本地并触发清理回调", () => {

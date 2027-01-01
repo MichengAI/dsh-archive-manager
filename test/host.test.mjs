@@ -1906,6 +1906,330 @@ test("diagnoseOrphanSubagents 识别外部删除导致的孤儿子代理并由 c
 	assert.equal(after.count, 0, "清理后孤儿计数清零");
 });
 
+test("deleteSession cascades to side chats (origin = side, isSeeded = true, delegationDepth = 0) and nested subagents, never to fork or rewind", async () => {
+	// sSideCold: 冷存储中的官方 side 会话（isSeeded: true, delegationDepth: 0, agentPreset: "ptc"）
+	// sSideLive: 仅出现在内存 sessions.list() 中的官方 side 会话
+	// sSideSub: side 会话下的嵌套 subagent
+	// sFork: 普通 fork（origin: undefined, isSeeded: true）
+	// sRewind: rewind 分支（origin: "rewind", isSeeded: true）
+	const sMain = "session-main-side";
+	const sSideCold = "session-side-cold";
+	const sSideLive = "session-side-live";
+	const sSideSub = "session-side-sub";
+	const sFork = "session-fork-seeded";
+	const sRewind = "session-rewind-seeded";
+	const env = buildRoot({
+		headers: [
+			header(sMain, cwdA),
+			header(sSideCold, cwdA, { parentSession: sMain, isSeeded: true, delegationDepth: 0, agentPreset: "ptc", origin: "side" }),
+			header(sSideSub, cwdA, { parentSession: sSideCold, origin: "subagent" }),
+			header(sFork, cwdA, { parentSession: sMain, isSeeded: true }),
+			header(sRewind, cwdA, { parentSession: sMain, isSeeded: true, origin: "rewind" }),
+		],
+		workspaces: { [A]: workspace("D:\\proj-a", [sMain, sFork, sRewind]) },
+	});
+	// sSideLive 放在独立磁盘工件与内存 sessions.list() 中，覆盖内存枚举路径
+	const liveSideHeader = header(sSideLive, cwdA, { parentSession: sMain, isSeeded: true, delegationDepth: 0, agentPreset: "ptc", origin: "side" });
+	const liveSideDir = join(env.root, "live-side-dir");
+	mkdirSync(liveSideDir, { recursive: true });
+	env.located.set(sSideLive, liveSideDir);
+	env.sessions.live.push({ id: sSideLive, header: liveSideHeader });
+	const origStat = env.persistence.stat;
+	env.persistence.stat = async (id) => {
+		if (id === sSideLive) return existsSync(liveSideDir) ? { mtimeMs: 1 } : undefined;
+		return origStat(id);
+	};
+
+	const registry = await mountWorkspaceRegistry(env);
+	await registry.deleteSession(sMain);
+
+	assert.deepEqual(
+		env.cacheCalls.deleted.sort(),
+		[sMain, sSideCold, sSideLive, sSideSub].sort(),
+		"主会话、冷/热 side 会话及 side 下嵌套 subagent 均被级联删除",
+	);
+	assert.deepEqual(
+		env.table.get(A).sessionIds.sort(),
+		[sFork, sRewind].sort(),
+		"普通 fork 与 rewind 分支必须保留",
+	);
+	assert.equal(existsSync(env.located.get(sSideCold)), false, "冷 side 目录已清理");
+	assert.equal(existsSync(liveSideDir), false, "内存 side 目录已清理");
+	assert.equal(existsSync(env.located.get(sSideSub)), false, "side 下嵌套 subagent 目录已清理");
+	assert.equal(existsSync(env.located.get(sFork)), true, "普通 fork 目录必须保留");
+	assert.equal(existsSync(env.located.get(sRewind)), true, "rewind 目录必须保留");
+	assert.equal(registry.headers.has(sSideCold), false);
+	assert.equal(registry.headers.has(sSideSub), false);
+	assert.equal(registry.headers.has(sFork), true);
+	assert.equal(registry.headers.has(sRewind), true);
+});
+
+test("diagnoseOrphanSubagents 与 cleanOrphanSubagents 覆盖孤儿 side 会话并严防误删", async () => {
+	// sParentGone: 外部已删除母会话（不在 headers 且磁盘工件缺失）
+	// sParentAlive: 正常存活的母会话
+	// sParentUnlisted: 不在 headers 但磁盘工件仍在的母会话
+	const sParentGone = "session-parent-gone";
+	const sParentAlive = "session-parent-alive";
+	const sParentUnlisted = "session-parent-unlisted";
+	const sSideOrphan = "session-side-orphan";
+	const sSideAlive = "session-side-alive";
+	const sSideUnlistedParent = "session-side-unlisted-parent";
+	const sForkOrphan = "session-fork-orphan";
+	const sRewindOrphan = "session-rewind-orphan";
+
+	const env = buildRoot({
+		headers: [
+			header(sParentAlive, cwdA),
+			header(sSideOrphan, cwdA, { parentSession: sParentGone, isSeeded: true, delegationDepth: 0, agentPreset: "ptc", origin: "side" }),
+			header(sSideAlive, cwdA, { parentSession: sParentAlive, isSeeded: true, delegationDepth: 0, agentPreset: "ptc", origin: "side" }),
+			header(sSideUnlistedParent, cwdA, { parentSession: sParentUnlisted, isSeeded: true, delegationDepth: 0, agentPreset: "ptc", origin: "side" }),
+			header(sForkOrphan, cwdA, { parentSession: sParentGone, isSeeded: true }),
+			header(sRewindOrphan, cwdA, { parentSession: sParentGone, isSeeded: true, origin: "rewind" }),
+		],
+		workspaces: { [A]: workspace(cwdA, [sParentAlive, sForkOrphan, sRewindOrphan]) },
+	});
+	const unlistedParentDir = join(env.root, "unlisted-parent-dir");
+	mkdirSync(unlistedParentDir, { recursive: true });
+	env.located.set(sParentUnlisted, unlistedParentDir);
+	env.persistence.stat = async (id) => {
+		if (id === sParentGone) return undefined;
+		const path = env.located.get(id);
+		return path && existsSync(path) ? { mtimeMs: 1 } : undefined;
+	};
+
+	const registry = await mountWorkspaceRegistry(env);
+	const diagnosis = await registry.diagnoseOrphanSubagents();
+	assert.deepEqual(
+		diagnosis.items.map((item) => item.sessionId),
+		[sSideOrphan],
+		"仅检出母会话确证缺失的孤儿 side 会话（即使 isSeeded: true 且 delegationDepth: 0）",
+	);
+	assert.equal(diagnosis.items[0].parentSessionId, sParentGone);
+
+	// 显式传入混合 ID：仅真孤儿 side 被清理，活母会话 side / 工件尚存母会话 side / fork / rewind 全部跳过
+	const explicitClean = await registry.cleanOrphanSubagents({
+		sessionIds: [sSideAlive, sSideUnlistedParent, sForkOrphan, sRewindOrphan, sSideOrphan],
+	});
+	assert.deepEqual(explicitClean.cleanedSessionIds, [sSideOrphan]);
+	assert.deepEqual(
+		explicitClean.skippedSessionIds.sort(),
+		[sSideAlive, sSideUnlistedParent, sForkOrphan, sRewindOrphan].sort(),
+	);
+	assert.equal(existsSync(env.located.get(sSideOrphan)), false, "孤儿 side 磁盘工件已清理");
+	assert.equal(existsSync(env.located.get(sSideAlive)), true, "活母会话的 side 未被删除");
+	assert.equal(existsSync(env.located.get(sSideUnlistedParent)), true, "母会话磁盘工件仍在的 side 未被删除");
+	assert.equal(existsSync(env.located.get(sForkOrphan)), true, "普通 fork 未被删除");
+	assert.equal(existsSync(env.located.get(sRewindOrphan)), true, "rewind 分支未被删除");
+});
+
+test("cleanDeletedWorkspaces 删除排序将 side 与 subagent 会话排在主会话之后", async () => {
+	const cwdLoose = "D:\\\\side-order\\\\gone";
+	const sMain = SID(1301);
+	const sSide = SID(1302);
+	const sSub = SID(1303);
+	const env = buildRoot({
+		headers: [
+			// 3 元素夹具：主会话居于中间，保证双侧退回或遗漏 dependent origin 会破坏排序
+			header(sSide, cwdLoose, { parentSession: sMain, isSeeded: true, delegationDepth: 0, agentPreset: "ptc", origin: "side" }),
+			header(sMain, cwdLoose),
+			header(sSub, cwdLoose, { parentSession: sMain, origin: "subagent" }),
+		],
+		workspaces: {},
+	});
+	const byId = new Map(env.persistence.headers.map((h) => [h.id, h]));
+	rmSync(byId.get(sMain).cwd, { recursive: true, force: true });
+
+	const registry = await mountWorkspaceRegistry(env);
+	// 模拟真实持久化层：工件删除后 list() 不再返回该会话，使 sessionKnown 如实返回 false
+	env.persistence.list = async () => env.persistence.headers.filter((h) => {
+		const p = env.located.get(h.id);
+		return p !== undefined && existsSync(p);
+	}).map((header) => ({ header }));
+	const calls = [];
+	const origDeleteCore = registry.deleteSessionCore.bind(registry);
+	registry.deleteSessionCore = async (...args) => {
+		calls.push(args[0]);
+		return origDeleteCore(...args);
+	};
+
+	const cleaned = await registry.cleanDeletedWorkspaces();
+	assert.deepEqual(cleaned.cleanedCwds, [byId.get(sMain).cwd]);
+	assert.deepEqual([...cleaned.cleanedSessionIds].sort(), [sMain, sSide, sSub].sort());
+	assert.equal(cleaned.failures.length, 0);
+	assert.equal(calls[0], sMain, "主会话必须先于 side 与 subagent 会话删除，以便走级联删除顺序");
+	assert.deepEqual(calls, [sMain, sSide, sSub], "side 与 subagent 均由主会话级联触发，而非作为首个顶层目标删除");
+});
+
+test("deleteSession 对自环与互环 parentSession 头保持有限步完成且不卡死队列", async () => {
+	const sSelf = "session-self-cycle";
+	const sA = "session-cycle-a";
+	const sB = "session-cycle-b";
+	const sAfter = "session-after-cycle";
+	const env = buildRoot({
+		headers: [
+			header(sSelf, cwdA, { parentSession: sSelf, origin: "side", isSeeded: true, delegationDepth: 0 }),
+			header(sA, cwdA, { parentSession: sB, origin: "side", isSeeded: true, delegationDepth: 0 }),
+			header(sB, cwdA, { parentSession: sA, origin: "subagent" }),
+			header(sAfter, cwdA),
+		],
+		workspaces: { [A]: workspace(cwdA, [sSelf, sA, sB, sAfter]) },
+	});
+	const registry = await mountWorkspaceRegistry(env);
+	// 防护：若未做环防卫导致无限递归，快速抛错而不是挂死测试进程
+	let coreCalls = 0;
+	const origDeleteCore = registry.deleteSessionCore.bind(registry);
+	registry.deleteSessionCore = async (...args) => {
+		coreCalls += 1;
+		if (coreCalls > 16) {
+			throw new Error(`cycle guard missing: deleteSessionCore exceeded 16 calls at ${args[0]}`);
+		}
+		return origDeleteCore(...args);
+	};
+
+	await registry.deleteSession(sSelf);
+	assert.equal(existsSync(env.located.get(sSelf)), false, "自环会话应正常删除");
+	assert.equal(coreCalls, 1, "自环只应执行一次 deleteSessionCore");
+
+	coreCalls = 0;
+	await registry.deleteSession(sA);
+	assert.equal(existsSync(env.located.get(sA)), false, "互环 A 应正常删除");
+	assert.equal(existsSync(env.located.get(sB)), false, "互环 B 应正常级联删除");
+	assert.equal(coreCalls, 2, "互环 A↔B 只应各自执行一次 deleteSessionCore");
+
+	// 确认 enqueueOperation 操作队列未卡死，后续删除仍可正常执行
+	await registry.deleteSession(sAfter);
+	assert.equal(existsSync(env.located.get(sAfter)), false, "环删除后队列后续操作应正常执行");
+});
+
+test("cleanOrphanSubagents 合并孤儿 side 的嵌套 subagent 计数、保护仅在内存中的母会话并去重显式 ID", async () => {
+	const sGoneParent = "session-gone-parent-nested";
+	const sOrphanSide = "session-orphan-side-nested";
+	const sNestedSub = "session-nested-sub-under-side";
+	const sMemOnlyParent = "session-memory-only-parent";
+	const sSideOfMemParent = "session-side-of-memory-parent";
+
+	const env = buildRoot({
+		headers: [
+			header(sOrphanSide, cwdA, { parentSession: sGoneParent, isSeeded: true, delegationDepth: 0, agentPreset: "ptc", origin: "side" }),
+			header(sNestedSub, cwdA, { parentSession: sOrphanSide, origin: "subagent" }),
+			header(sSideOfMemParent, cwdA, { parentSession: sMemOnlyParent, isSeeded: true, delegationDepth: 0, agentPreset: "ptc", origin: "side" }),
+		],
+		workspaces: { [A]: workspace(cwdA, [sOrphanSide, sSideOfMemParent]) },
+	});
+	// 母会话仅存在于内存 sessions.get(parentId)，无 header 且无磁盘工件
+	env.sessions.live.push({ id: sMemOnlyParent, header: header(sMemOnlyParent, cwdA) });
+	env.persistence.stat = async (id) => {
+		if (id === sGoneParent || id === sMemOnlyParent) return undefined;
+		const path = env.located.get(id);
+		return path && existsSync(path) ? { mtimeMs: 1 } : undefined;
+	};
+	env.persistence.list = async () => env.persistence.headers.filter((h) => {
+		const path = env.located.get(h.id);
+		return path !== undefined && existsSync(path);
+	}).map((header) => ({ header }));
+
+	const registry = await mountWorkspaceRegistry(env);
+
+	// 1. 诊断仅列出孤儿 side（嵌套 subagent 的母会话 side 仍在，仅内存母会话的 side 也受保护）
+	const diagnosis = await registry.diagnoseOrphanSubagents();
+	assert.deepEqual(
+		diagnosis.items.map((item) => item.sessionId),
+		[sOrphanSide],
+		"诊断应仅列出孤儿 side，排除嵌套 subagent 与内存母会话的 side",
+	);
+
+	// 2. 显式传入仅在内存母会话的 side，必须跳过且不删除
+	const memClean = await registry.cleanOrphanSubagents({ sessionIds: [sSideOfMemParent] });
+	assert.deepEqual(memClean.cleanedSessionIds, []);
+	assert.deepEqual(memClean.skippedSessionIds, [sSideOfMemParent]);
+	assert.equal(existsSync(env.located.get(sSideOfMemParent)), true, "仅在内存母会话下的 side 不得删除");
+
+	// 3. 显式清理传入重复孤儿 side ID 与不存在 ID，验证级联并入与去重语义
+	const cleanRes = await registry.cleanOrphanSubagents({
+		sessionIds: [sOrphanSide, sOrphanSide, "non-existent"],
+	});
+	assert.deepEqual(
+		[...cleanRes.cleanedSessionIds].sort(),
+		[sOrphanSide, sNestedSub].sort(),
+		"cleanedSessionIds 应同时包含孤儿 side 与级联删除的嵌套 subagent 且不重复",
+	);
+	assert.equal(cleanRes.cleanedSessionIds.length, 2, "重复传入的孤儿 ID 不得重复计入 cleanedSessionIds");
+	assert.deepEqual(cleanRes.skippedSessionIds, ["non-existent"], "重复的已删 ID 不得误入 skippedSessionIds");
+	assert.deepEqual(cleanRes.failures, []);
+	assert.equal(existsSync(env.located.get(sOrphanSide)), false, "孤儿 side 目录应已物理删除");
+	assert.equal(existsSync(env.located.get(sNestedSub)), false, "嵌套 subagent 目录应已级联物理删除");
+});
+
+test("cleanOrphanSubagents 无参清理孤儿 side 时将级联删除的嵌套 subagent 一并计入且无 skipped", async () => {
+	const sGoneParent = "session-gone-parent-auto";
+	const sOrphanSide = "session-orphan-side-auto";
+	const sNestedSub = "session-nested-sub-auto";
+	const env = buildRoot({
+		headers: [
+			header(sOrphanSide, cwdA, { parentSession: sGoneParent, isSeeded: true, delegationDepth: 0, agentPreset: "ptc", origin: "side" }),
+			header(sNestedSub, cwdA, { parentSession: sOrphanSide, origin: "subagent" }),
+		],
+		workspaces: { [A]: workspace(cwdA, [sOrphanSide]) },
+	});
+	env.persistence.stat = async (id) => {
+		if (id === sGoneParent) return undefined;
+		const path = env.located.get(id);
+		return path && existsSync(path) ? { mtimeMs: 1 } : undefined;
+	};
+	env.persistence.list = async () => env.persistence.headers.filter((h) => {
+		const path = env.located.get(h.id);
+		return path !== undefined && existsSync(path);
+	}).map((header) => ({ header }));
+
+	const registry = await mountWorkspaceRegistry(env);
+	const cleanRes = await registry.cleanOrphanSubagents();
+	assert.deepEqual(
+		[...cleanRes.cleanedSessionIds].sort(),
+		[sOrphanSide, sNestedSub].sort(),
+		"无参清理应合并 side 与级联删除的嵌套 subagent",
+	);
+	assert.deepEqual(cleanRes.skippedSessionIds, [], "级联已删的嵌套 subagent 不得计入 skippedSessionIds");
+	assert.deepEqual(cleanRes.failures, []);
+	assert.equal(existsSync(env.located.get(sOrphanSide)), false);
+	assert.equal(existsSync(env.located.get(sNestedSub)), false);
+});
+
+test("cleanOrphanSubagents 显式反向顺序 [子, 父] 时 cleanedSessionIds 与 skippedSessionIds 不重叠", async () => {
+	const sGoneParent = "session-gone-parent-rev";
+	const sOrphanSide = "session-orphan-side-rev";
+	const sNestedSub = "session-nested-sub-rev";
+	const env = buildRoot({
+		headers: [
+			header(sOrphanSide, cwdA, { parentSession: sGoneParent, isSeeded: true, delegationDepth: 0, agentPreset: "ptc", origin: "side" }),
+			header(sNestedSub, cwdA, { parentSession: sOrphanSide, origin: "subagent" }),
+		],
+		workspaces: { [A]: workspace(cwdA, [sOrphanSide]) },
+	});
+	env.persistence.stat = async (id) => {
+		if (id === sGoneParent) return undefined;
+		const path = env.located.get(id);
+		return path && existsSync(path) ? { mtimeMs: 1 } : undefined;
+	};
+	env.persistence.list = async () => env.persistence.headers.filter((h) => {
+		const path = env.located.get(h.id);
+		return path !== undefined && existsSync(path);
+	}).map((header) => ({ header }));
+
+	const registry = await mountWorkspaceRegistry(env);
+	const cleanRes = await registry.cleanOrphanSubagents({
+		sessionIds: [sNestedSub, sOrphanSide],
+	});
+	assert.deepEqual(
+		[...cleanRes.cleanedSessionIds].sort(),
+		[sOrphanSide, sNestedSub].sort(),
+		"反向顺序下仍应合并 side 与级联删除的嵌套 subagent",
+	);
+	assert.deepEqual(cleanRes.skippedSessionIds, [], "随后被级联删除的嵌套 subagent 不得残留于 skippedSessionIds");
+	assert.deepEqual(cleanRes.failures, []);
+	assert.equal(existsSync(env.located.get(sOrphanSide)), false);
+	assert.equal(existsSync(env.located.get(sNestedSub)), false);
+});
+
 test("diagnoseOrphanSubagents 防误删、支持播种型子代理且显式清理校验母会话", async () => {
 	// s1: 活着且在 headers 里的普通母会话
 	// s2: s1 的子代理（母会话活着，绝不能判定为孤儿）

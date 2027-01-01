@@ -89,7 +89,7 @@ export function sessionIsCurrent(list: SessionList | undefined, id: string | und
 }
 
 /**
- * 在删除请求发出前记录当前正在查看的会话，以及会随母会话级联删除的子代理祖先链。
+ * 在删除请求发出前记录当前正在查看的会话，以及会随母会话级联删除的衍生会话（子代理或侧边对话）祖先链。
  * 优先直接读取 list.byId 的当前会话，仅在未命中时按 candidateIds 结合 retainInfo 识别未投影归档会话。
  */
 export function captureDeleteViewState(sessions: SessionNavigationSource, candidateIds: readonly string[] = []): DeleteViewSnapshot {
@@ -103,7 +103,7 @@ export function captureDeleteViewState(sessions: SessionNavigationSource, candid
     while (cursor !== undefined && cursor !== "" && !affectedTargets.has(cursor)) {
       affectedTargets.add(cursor);
       const summary: SessionSummary | undefined = listBefore?.byId?.[cursor];
-      if (summary?.origin !== "subagent" || typeof summary.parentId !== "string" || summary.parentId === "") break;
+      if ((summary?.origin !== "subagent" && summary?.origin !== "side") || typeof summary.parentId !== "string" || summary.parentId === "") break;
       cursor = summary.parentId;
     }
   }
@@ -112,7 +112,7 @@ export function captureDeleteViewState(sessions: SessionNavigationSource, candid
 }
 
 /**
- * 若删除结果包含当前正在查看的会话（或级联覆盖的子代理祖先），在确认用户未中途切走后清空主视图。
+ * 若删除结果包含当前正在查看的会话（或级联覆盖的子代理/侧边对话祖先），在确认用户未中途切走后清空主视图。
  * 优先调用 clearMain 回到新会话首页；旧/未来宿主缺失该方法或抛错时回退公开的无参 startSession()。
  */
 export function clearDeletedSessionView(

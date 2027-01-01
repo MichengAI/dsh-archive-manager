@@ -415,3 +415,39 @@ test("clearDeletedSessionView 容忍 clearMain 异常、降级 startSession 仅�
     assert.deepEqual(retainLookups, []);
   }
 });
+
+test("captureDeleteViewState 沿 side/subagent 链向上追溯且不吞 fork/rewind", () => {
+  const byId = {
+    main: { id: "main", retainedBy: { mainView: 0 } },
+    side: { id: "side", origin: "side", parentId: "main", retainedBy: { mainView: 1 } },
+  };
+  const sessions = { list: { getSnapshot: () => ({ byId }) } };
+  const before = captureDeleteViewState(sessions, ["main"]);
+  assert.equal(before.viewedBeforeId, "side");
+  assert.deepEqual([...before.affectedTargets], ["side", "main"]);
+
+  const nestedById = {
+    main: { id: "main", retainedBy: { mainView: 0 } },
+    side: { id: "side", origin: "side", parentId: "main", retainedBy: { mainView: 0 } },
+    sub: { id: "sub", origin: "subagent", parentId: "side", retainedBy: { mainView: 1 } },
+  };
+  const nestedBefore = captureDeleteViewState({ list: { getSnapshot: () => ({ byId: nestedById }) } }, ["main"]);
+  assert.equal(nestedBefore.viewedBeforeId, "sub");
+  assert.deepEqual([...nestedBefore.affectedTargets], ["sub", "side", "main"]);
+
+  const forkById = {
+    main: { id: "main", retainedBy: { mainView: 0 } },
+    fork: { id: "fork", parentId: "main", retainedBy: { mainView: 1 } },
+  };
+  const forkBefore = captureDeleteViewState({ list: { getSnapshot: () => ({ byId: forkById }) } }, ["main"]);
+  assert.equal(forkBefore.viewedBeforeId, "fork");
+  assert.deepEqual([...forkBefore.affectedTargets], ["fork"]);
+
+  const rewindById = {
+    main: { id: "main", retainedBy: { mainView: 0 } },
+    rewind: { id: "rewind", origin: "rewind", parentId: "main", retainedBy: { mainView: 1 } },
+  };
+  const rewindBefore = captureDeleteViewState({ list: { getSnapshot: () => ({ byId: rewindById }) } }, ["main"]);
+  assert.equal(rewindBefore.viewedBeforeId, "rewind");
+  assert.deepEqual([...rewindBefore.affectedTargets], ["rewind"]);
+});

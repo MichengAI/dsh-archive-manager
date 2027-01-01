@@ -59,6 +59,11 @@ function rawRegistryObject<T extends object>(value: T): T {
 	return original !== null && typeof original === "object" ? (original as T) : value;
 }
 
+/** 判断会话是否属于依附母会话的衍生会话（子代理或官方 Side Chat 侧边对话）。 */
+function isDependentOrigin(origin: unknown): boolean {
+	return origin === "subagent" || origin === "side";
+}
+
 function createDomainClosedError(name: string): Error & { code: "closed" } {
 	return Object.assign(new Error(`domain '${name}' is closed`), { code: "closed" as const });
 }
@@ -465,12 +470,12 @@ function runWithFavoriteDomain<T>(
  *
  * `deleteSession(sessionId)` 的顺序即语义：校验已知会话；实时会话先
  * flush 再 detach；清理投影缓存、归档标记和工作区记账；级联删除 SUBAGENT
- * 子会话并清理 spill；最后删除转录目录。fork 分支虽有 `parentSession`，
- * 但属于独立用户会话，不参与级联。
+ * 与 SIDE（官方 Side Chat）子会话并清理 spill；最后删除转录目录。普通 fork
+ * 与 rewind 分支虽有 `parentSession`，但属于独立用户会话，不参与级联。
  *
  * 转录工件删除成功后才提交父会话记账清理；任一步失败均保留归档标记、工作区
- * 记账和头部索引，以便再次调用同一入口完成删除。SUBAGENT 级联跨多个转录
- * 工件，无法组成事务：子会话可能已先删除，重试会跳过它们并继续处理仍保留的
+ * 记账和头部索引，以便再次调用同一入口完成删除。SUBAGENT / SIDE 级联跨多个
+ * 转录工件，无法组成事务：子会话可能已先删除，重试会跳过它们并继续处理仍保留的
  * 父会话。
  * 单会话与批量恢复/删除方法均通过 Typert Remote 暴露给浏览器，并注册到
  * typert.local，避免生产环境只靠 SRC 扫描时 404.
@@ -1611,7 +1616,13 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		});
 	}
 	/** 串行化后的删除主体（级联路径复用：它已持有操作链，绝不能再入队）。 */
-	async deleteSessionCore(sessionId: string, descendantHeaders?: Header[], deferred?: DeferredSessionCleanup) {
+	async deleteSessionCore(
+		sessionId: string,
+		descendantHeaders?: Header[],
+		deferred?: DeferredSessionCleanup,
+		visited: Set<string> = new Set([sessionId]),
+	) {
+		visited.add(sessionId);
 		if (!(await this.sessionKnown(sessionId))) {
 			await this.cleanupUnknownArchivedSession(sessionId, deferred);
 			return { deleted: true, skipped: true, deletedDescendantIds: [] as string[] };
@@ -1650,7 +1661,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		}
 		const projCache = this.ctx.get("sessionProjectionCache");
 		if (projCache !== void 0) await projCache.requireTable().delete(sessionId);
-		const deletedDescendantIds = await this.deleteDescendants(sessionId, descendantHeaders, deferred);
+		const deletedDescendantIds = await this.deleteDescendants(sessionId, descendantHeaders, deferred, visited);
 		await this.cleanSpill(sessionId);
 		await this.removeTranscriptDirectory(sessionId);
 		// 只有物理工件删除成功后才能提交记账清理；否则批量目标会因归档标记
@@ -1779,10 +1790,16 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			if (entity !== void 0) entity.record = next;
 		}
 	}
-	/** 尽力而为的级联删除：删除 `sessionId` 的 SUBAGENT 子会话。
-	 * 仅头部标记 `origin: "subagent"` 的会话参与：单凭 `parentSession` 有歧义
-	 *（fork 分支也携带它），而 fork 分支是独立的用户会话，绝不能被级联删除。 */
-	async deleteDescendants(sessionId: string, storedHeaders?: Header[], deferred?: DeferredSessionCleanup): Promise<string[]> {
+	/** 尽力而为的级联删除：删除 `sessionId` 的子代理与官方 Side Chat 侧边对话。
+	 * 仅头部标记 `origin: "subagent" | "side"` 的会话参与：单凭 `parentSession` 有歧义
+	 *（普通 fork 与 rewind 分支也携带它），而独立用户会话绝不能被级联删除。 */
+	async deleteDescendants(
+		sessionId: string,
+		storedHeaders?: Header[],
+		deferred?: DeferredSessionCleanup,
+		visited: Set<string> = new Set([sessionId]),
+	): Promise<string[]> {
+		visited.add(sessionId);
 		const deletedIds: string[] = [];
 		try {
 			const descendants = [];
@@ -1792,7 +1809,8 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 				for (const session of sessions.list()) {
 					if (
 						session.header.parentSession === sessionId &&
-						session.header.origin === "subagent"
+						isDependentOrigin(session.header.origin) &&
+						!visited.has(session.id)
 					) {
 						descendants.push(session.id);
 						collected.add(session.id);
@@ -1802,17 +1820,20 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			for (const header of storedHeaders ?? await this.listStoredHeaders()) {
 				if (
 					header.parentSession === sessionId &&
-					header.origin === "subagent" &&
-					!collected.has(header.id)
+					isDependentOrigin(header.origin) &&
+					!collected.has(header.id) &&
+					!visited.has(header.id)
 				) {
 					descendants.push(header.id);
 					collected.add(header.id);
 				}
 			}
 			for (const childId of descendants) {
+				if (visited.has(childId)) continue;
+				visited.add(childId);
 				try {
 					if (!(await this.sessionKnown(childId))) continue;
-					const result = await this.deleteSessionCore(childId, storedHeaders, deferred);
+					const result = await this.deleteSessionCore(childId, storedHeaders, deferred, visited);
 					if (!result.skipped) {
 						deletedIds.push(childId);
 						if (result.deletedDescendantIds.length > 0) {
@@ -1821,7 +1842,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 					}
 				} catch (error) {
 					this.ctx.logger.warn(
-						`archive-manager: cascade delete of subagent session "${childId}" (child of "${sessionId}") failed: ${String(error)}`,
+						`archive-manager: cascade delete of dependent session "${childId}" (child of "${sessionId}") failed: ${String(error)}`,
 					);
 				}
 			}
@@ -1849,14 +1870,15 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	}
 
 	/**
-	 * 判断一个会话是否是真正的母会话已缺失的孤儿子代理：
-	 * 1. 必须是子代理：origin === "subagent"（天然排除了普通会话和用户 fork 分支）
+	 * 判断一个会话是否是真正的母会话已缺失的孤儿衍生会话（子代理或侧边对话）：
+	 * 1. 必须是子代理或侧边对话：origin === "subagent" | "side"（天然排除了普通会话、fork 分支与 rewind 分支）
+	 *    注：官方 Side Chat 会话的 isSeeded === true 且 delegationDepth === 0，不可用这两个字段排除
 	 * 2. 拥有合法的 parentSession 标识
-	 * 3. 子代理自身不是正在内存中运行的活跃会话
+	 * 3. 自身不是正在内存中运行的活跃会话
 	 * 4. 母会话在当前列表和内存会话中均不存在，且在磁盘上确证工件已缺失（防止母会话因读取故障被误判为已删）
 	 */
 	async isOrphanSubagent(header: Header, knownIds: Set<string>): Promise<boolean> {
-		if (header.origin !== "subagent") return false;
+		if (!isDependentOrigin(header.origin)) return false;
 		const parentId = header.parentSession;
 		if (typeof parentId !== "string" || parentId.length === 0) return false;
 		if (this.ctx.get("sessions")?.get?.(header.id) !== undefined) return false;
@@ -1867,8 +1889,8 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	}
 
 	/**
-	 * 扫描存储中所有母会话已被外部删除的孤儿子代理会话。
-	 * 必须满足 origin === "subagent"（包含普通与播种型子代理，排除用户 fork），
+	 * 扫描存储中所有母会话已被外部删除的孤儿衍生会话（子代理与侧边对话）。
+	 * 必须满足 origin === "subagent" | "side"（包含普通与播种型，排除用户 fork 与 rewind），
 	 * 拥有 parentSession，且该母会话在内存与磁盘工件中均确证已不存在。
 	 */
 	async diagnoseOrphanSubagents(): Promise<{
@@ -1922,9 +1944,10 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	}
 
 	/**
-	 * 物理清理孤儿子代理会话。
-	 * 支持传入指定的 sessionIds，若未传则清理当前诊断出的全部孤儿子代理。
-	 * 显式传入 ID 也会严格校验是否符合孤儿特征，母会话尚存的子代理将被安全跳过。
+	 * 物理清理孤儿衍生会话（子代理与侧边对话）。
+	 * 支持传入指定的 sessionIds，若未传则清理当前诊断出的全部孤儿衍生会话。
+	 * 显式传入 ID 也会严格校验是否符合孤儿特征，母会话尚存的会话或独立分支将被安全跳过；
+	 * 本轮已通过级联删除或重复出现的 ID 会去重并入 cleanedSessionIds，不重复删除也不误计入 skippedSessionIds。
 	 */
 	async cleanOrphanSubagents(target?: { sessionIds?: string[] }): Promise<{
 		cleanedSessionIds: string[];
@@ -1934,6 +1957,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		return this.enqueueOperation(async () => {
 			const candidateIds = target?.sessionIds ?? (await this.diagnoseOrphanSubagents()).items.map((item) => item.sessionId);
 			const cleanedSessionIds: string[] = [];
+			const cleanedSessionIdSet = new Set<string>();
 			const skippedSessionIds: string[] = [];
 			const failures: { sessionId: string; message: string }[] = [];
 
@@ -1944,6 +1968,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			for (const h of storedHeaders) knownIds.add(h.id);
 
 			for (const sessionId of candidateIds) {
+				if (cleanedSessionIdSet.has(sessionId)) continue;
 				try {
 					const header = this.headers?.get(sessionId) ?? storedHeaders.find((h) => h.id === sessionId);
 					if (!header || !(await this.isOrphanSubagent(header, knownIds))) {
@@ -1951,14 +1976,28 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 						continue;
 					}
 
-					await this.deleteSessionCore(sessionId, storedHeaders);
-					cleanedSessionIds.push(sessionId);
+					const result = await this.deleteSessionCore(sessionId, storedHeaders);
+					if (!result.skipped) {
+						for (const deletedId of [sessionId, ...result.deletedDescendantIds]) {
+							if (!cleanedSessionIdSet.has(deletedId)) {
+								cleanedSessionIdSet.add(deletedId);
+								cleanedSessionIds.push(deletedId);
+							}
+						}
+					} else {
+						skippedSessionIds.push(sessionId);
+					}
 				} catch (error) {
 					failures.push({ sessionId, message: errorMessage(error) });
 				}
 			}
 
-			return { cleanedSessionIds, skippedSessionIds, failures };
+			return {
+				cleanedSessionIds,
+				// 若调用方按 [子, 父] 顺序传入，子级联删除前可能曾先被记为 skipped，返回前剔除以保持集合不相交。
+				skippedSessionIds: skippedSessionIds.filter((id) => !cleanedSessionIdSet.has(id)),
+				failures,
+			};
 		});
 	}
 	/**
@@ -2060,11 +2099,11 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 						}
 					}
 				}
-				// 先删非 subagent 会话（deleteSessionCore 会同步级联子代理），再兜底其余隐藏记录。
+				// 先删非衍生（非 subagent/side）会话（deleteSessionCore 会同步级联子代理与侧边对话），再兜底其余隐藏记录。
 				const ordered = [...group.headers].sort((a, b) => {
-					const aSub = a.origin === "subagent" ? 1 : 0;
-					const bSub = b.origin === "subagent" ? 1 : 0;
-					return aSub - bSub;
+					const aDep = isDependentOrigin(a.origin) ? 1 : 0;
+					const bDep = isDependentOrigin(b.origin) ? 1 : 0;
+					return aDep - bDep;
 				});
 				let groupFailed = false;
 				for (const header of ordered) {
@@ -2196,7 +2235,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 				const snapshot = this.readCachedProjections(header, ["sessionListMetadata"]);
 				const rawMeta = (snapshot?.values as Record<string, unknown> | undefined)?.sessionListMetadata;
 				const isBlank = typeof rawMeta === "object" && rawMeta !== null && !Array.isArray(rawMeta) && (rawMeta as Record<string, unknown>).blank === true;
-				const isHidden = header.origin === "subagent" || header.origin === "side" || isBlank;
+				const isHidden = isDependentOrigin(header.origin) || isBlank;
 				if (isHidden) skippedSessionIds.push(header.id);
 				else visibleHeaders.push(header);
 			}
@@ -2309,7 +2348,6 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 		// 不能仅凭自身 ID 未登记就把它当作“未关联工作区的旧目录残留”。
 		// 注意：普通历史 fork 与 rewind 分支也会携带 parentSession，但属于独立可见的用户会话，
 		// 因此仅在自身与沿途未登记祖先均为 subagent / side 时才沿 parentSession 继承已登记祖先归属。
-		const isDependentOrigin = (origin: unknown): boolean => origin === "subagent" || origin === "side";
 		const accountedAncestryCache = new Map<string, boolean>();
 		const hasAccountedAncestor = (header: Header): boolean => {
 			if (!isDependentOrigin(header.origin)) return false;
@@ -2385,7 +2423,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 			const snapshot = this.readCachedProjections(header, ["sessionListMetadata"]);
 			const rawMeta = (snapshot?.values as Record<string, unknown> | undefined)?.sessionListMetadata;
 			const isBlank = typeof rawMeta === "object" && rawMeta !== null && !Array.isArray(rawMeta) && (rawMeta as Record<string, unknown>).blank === true;
-			const isHidden = header.origin === "subagent" || header.origin === "side" || isBlank;
+			const isHidden = isDependentOrigin(header.origin) || isBlank;
 			if (isHidden) group.hiddenCount += 1;
 			else if (archivedSet.has(header.id)) group.archivedCount += 1;
 			else group.unarchivedCount += 1;
