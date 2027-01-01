@@ -21,7 +21,7 @@
 
 > DSH Archive Manager ist ein von der Community gepflegtes Plugin für DeepSeek Harness (DSH) und kein offizielles Produkt von DeepSeek AI.
 
-Dieses Dokument beschreibt Version **1.12.4**. Frühere Änderungen finden Sie im [Changelog](CHANGELOG.md).
+Dieses Dokument beschreibt Version **1.12.5**. Frühere Änderungen finden Sie im [Changelog](CHANGELOG.md).
 
 ## Funktionsübersicht
 
@@ -33,7 +33,7 @@ Legen Sie inaktive Unterhaltungen ab und holen Sie sie bei Bedarf zurück, um Ih
 - **Favoriten & Bereinigung inaktiver Chats**: Markieren Sie wichtige Chats mit einem Stern und filtern Sie nach **Nur Favoriten**; finden und archivieren Sie inaktive Sitzungen nach Tagen mit automatischem Schutz für laufende Aufgaben, ausstehende Eingaben und Favoriten sowie sofortigem Rückgängigmachen.
 - **Archivierung per Sprache & Zeitplan**: Enthält 4 integrierte Werkzeuge für Chats und geplante Aufgaben mit individuellen Inaktivitätstagen pro Arbeitsbereich, Stapelverlauf, 24-Stunden-Sperrfrist nach Wiederherstellung und nativen DSH-Berechtigungen (ohne Änderungen am Automatisierungs-Plugin).
 - **Seitenleisten-Aktionen & Verschieben zwischen Arbeitsbereichen**: Rechtsklicken Sie in der Seitenleiste auf Arbeitsbereichs- oder Sitzungszeilen, um zu favorisieren, zu archivieren, reguläre Sitzungen in einen anderen Arbeitsbereich zu verschieben oder Projektordner zu kopieren bzw. zu öffnen.
-- **Bereinigung verwaister Subagents & endgültiges Löschen**: Erkennen und entfernen Sie verwaiste Subagents, deren Hauptsitzung extern gelöscht wurde, und bereinigen Sie unerwünschte Sitzungen und Protokolle nach Bestätigung dauerhaft.
+- **Bereinigung verwaister Sitzungen & endgültiges Löschen**: Löschen Sie zugehörige Subagents und Side-Chats zusammen mit der Hauptsitzung, erkennen und entfernen Sie verwaiste Reste extern gelöschter Hauptsitzungen, und bereinigen Sie unerwünschte Sitzungen und Protokolle nach Bestätigung dauerhaft.
 - **Mehrsprachig & Reverse-Proxy-fähig**: Unterstützt alle 8 integrierten Sprachen von DeepSeek Harness, folgt dem hellen/dunklen Design und funktioniert hinter Reverse Proxies mit Pfadpräfix.
 
 ## Screenshots
@@ -118,7 +118,7 @@ Starten Sie DSH Web neu, laden Sie den Browser hart neu (`Ctrl+Shift+R`) und öf
 | **Inaktive Chats bereinigen** | Unter **Nicht archiviert** Inaktivitätstage (1–36.500) angeben, Kandidaten prüfen und bestätigen; über **Archivierung rückgängig machen** vor dem Schließen/Neuladen zurücknehmen |
 | **Chat- & Zeitplan-Archivierung** | Mit `archive_list`, `archive_sessions`, `archive_history` und `archive_restore` per Chat oder Zeitplan nach Arbeitsbereich prüfen, archivieren und wiederherstellen |
 | **Zwischen Arbeitsbereichen verschieben** | Rechtsklick auf eine reguläre Sitzung in der Seitenleiste und **In Arbeitsbereich verschieben** wählen |
-| **Verwaiste Subagents bereinigen** | Werden Subagents ohne übergeordnete Sitzung erkannt, im Aufräum-Panel per Klick physisch löschen und Speicherplatz freigeben |
+| **Verwaiste Sitzungen bereinigen** | Werden Subagents oder Side-Chats ohne übergeordnete Sitzung erkannt, im Aufräum-Panel per Klick physisch löschen und Speicherplatz freigeben |
 | **Listen-Cache rekonstruieren** | Falls offizielle Listen-Caches fehlen, erscheint bei Bedarf eine Karte zum schreibgeschützten Einlesen der Protokolle und Wiederherstellen der Titel |
 | **Endgültig löschen** | Sitzungen auswählen und **Löschen** klicken (oder über das Kontextmenü), um Protokolle und Caches nach Bestätigung dauerhaft zu entfernen |
 | **Sitzungs-ID kopieren** | **Sitzungs-ID kopieren** im Menü **Weitere Aktionen** wählen |

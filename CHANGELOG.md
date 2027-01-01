@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.12.5] - 2027-01-01
+
+### Bug Fixes
+
+- **Fixed leftover official Side Chat conversations after deleting a main conversation** (#157):
+  - **Cleaned up together with the main conversation**: Deleting a main conversation now also removes its associated side chats along with subagents, while continuing to protect ordinary forked conversations and rewind branches.
+  - **Orphan cleanup now covers side chats**: Side chats whose parent conversations were deleted externally now appear in the **Settings → Archived Sessions** cleanup card alongside orphan subagents, so they can be reclaimed with one click.
+  - **Updated labels and documentation**: Updated the orphan cleanup card, unassociated directory leftover counts, and all 9 README files to clearly cover both subagents and side chats.
+
 ## [1.12.4] - 2026-12-30
 
 ### Bug Fixes

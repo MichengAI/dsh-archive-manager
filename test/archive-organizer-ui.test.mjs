@@ -138,7 +138,7 @@ test("OrganizerPanel: 展示已删除工作区残留卡片，区分失效目录�
   assert.match(html, /原目录已不存在/);
   assert.match(html, /原目录仍在本地/);
   assert.match(html, /有会话运行中/);
-  assert.match(html, /未归档 1 · 已归档 1 · 隐藏占位\/子代理 2 · 约 4.0 KB/);
+  assert.match(html, /未归档 1 · 已归档 1 · 隐藏占位\/子代理\/侧边对话 2 · 约 4.0 KB/);
   assert.match(html, /清理已失效目录的残留（1）/);
 
   const HookPanel = createOrganizerPanel({ ...React, useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}] });

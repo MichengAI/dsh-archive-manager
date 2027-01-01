@@ -21,7 +21,7 @@
 
 > DSH Archive Manager is a community-maintained DeepSeek Harness (DSH) plugin, not an official DeepSeek AI product.
 
-This document describes **1.12.4**. See [Changelog](CHANGELOG.md) for published releases.
+This document describes **1.12.5**. See [Changelog](CHANGELOG.md) for published releases.
 
 ## Overview
 
@@ -33,7 +33,7 @@ Put inactive conversations away and find them again when needed, keeping everyda
 - **Favorites & idle cleanup**: Star important conversations and filter with **Favorites only**; preview and archive idle chats by day threshold while automatically protecting running tasks, pending interactions, and starred chats, with instant batch undo.
 - **Natural language & scheduled archiving**: Provides 4 built-in agent tools for normal chats and scheduled tasks with per-workspace idle thresholds, batch history, a 24-hour restore cooldown, and native DSH permission checks (without modifying the automation plugin).
 - **Sidebar actions & cross-workspace move**: Right-click workspace or session rows in the sidebar to favorite, archive, move standard sessions between workspaces, or copy/open workspace folders.
-- **Orphan subagent cleanup & permanent deletion**: Detect and clean up leftover subagents whose parent sessions were deleted externally, and permanently purge unwanted sessions and logs after confirmation.
+- **Orphan session cleanup & permanent deletion**: Delete associated subagents and side chats along with their parent session, detect and clean up leftover subagents or side chats whose parent sessions were deleted externally, and permanently purge unwanted sessions and logs after confirmation.
 - **Multilingual & reverse proxy ready**: Supports all 8 built-in DeepSeek Harness languages, follows light/dark themes, and works behind path-prefixed reverse proxies.
 
 ## Screenshots
@@ -118,7 +118,7 @@ Open **Sidebar → Plugins → `Archive Manager`** to configure:
 | **Clean up idle chats** | On **Unarchived**, set idle days (1–36,500), preview candidates, and confirm; use **Undo this archive** before closing or refreshing the page |
 | **Chat & scheduled archiving** | Use `archive_list`, `archive_sessions`, `archive_history`, and `archive_restore` from chat or scheduled tasks for per-workspace preview, archiving, and recovery |
 | **Move across workspaces** | Right-click a standard session in the sidebar and choose **Move to workspace** |
-| **Clean up orphan subagents** | When leftover subagents from externally deleted parent sessions are detected, click clean up in the organizer area to reclaim disk space |
+| **Clean up orphan sessions** | When leftover subagents or side chats from externally deleted parent sessions are detected, click clean up in the organizer area to reclaim disk space |
 | **Rebuild missing list cache** | When sessions lack official list cache entries, click **Rebuild list cache** in the organizer area to read logs read-only and restore titles |
 | **Permanent delete** | Select sessions and click **Delete** (or use the sidebar context menu) to permanently purge logs and caches after confirmation |
 | **Copy session ID** | Choose **Copy session ID** from the **More** menu |

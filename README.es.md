@@ -21,7 +21,7 @@
 
 > DSH Archive Manager es un complemento mantenido por la comunidad para DeepSeek Harness (DSH), no un producto oficial de DeepSeek AI.
 
-Este documento corresponde a la versión **1.12.4**. Consulte el [historial de cambios](CHANGELOG.md) para versiones publicadas.
+Este documento corresponde a la versión **1.12.5**. Consulte el [historial de cambios](CHANGELOG.md) para versiones publicadas.
 
 ## Resumen de características
 
@@ -33,7 +33,7 @@ Guarde conversaciones inactivas y recupérelas cuando las necesite, manteniendo 
 - **Favoritos y limpieza de inactivos**: Marque chats importantes con estrella y filtre por **Solo favoritos**; previsualice y archive sesiones inactivas según días sin actividad protegiendo automáticamente tareas en curso, interacciones pendientes y favoritos, con deshacer inmediato del lote.
 - **Archivado con lenguaje natural y tareas programadas**: Incluye 4 herramientas integradas para chats y tareas programadas con días de inactividad por espacio de trabajo, historial de lotes, enfriamiento de 24 horas tras restaurar y permisos nativos de DSH (sin modificar el plugin de automatización).
 - **Acciones en la barra lateral y traslado entre espacios**: Haga clic derecho sobre filas de espacio de trabajo o sesión en la barra lateral para marcar como favorito, archivar, mover sesiones estándar a otro espacio de trabajo o copiar/abrir la carpeta del proyecto.
-- **Limpieza de subagentes huérfanos y eliminación definitiva**: Detecte y elimine subagentes residuales cuya sesión principal fue borrada externamente, y purgue de forma permanente sesiones y registros tras confirmar.
+- **Limpieza de sesiones huérfanas y eliminación definitiva**: Elimine los subagentes y chats laterales asociados junto con la sesión principal, detecte y limpie los residuales cuya sesión principal fue borrada externamente, y purgue de forma permanente sesiones y registros tras confirmar.
 - **Multilingüe y compatible con proxy inverso**: Compatible con los 8 idiomas integrados de DeepSeek Harness, sigue los temas claro/oscuro del sistema y funciona tras proxies inversos con prefijo de ruta.
 
 ## Capturas de pantalla
@@ -118,7 +118,7 @@ Abra **Barra lateral → Plugins → `Archive Manager`** para ajustar:
 | **Limpiar chats inactivos** | En **No archivados**, indique los días de inactividad (1–36.500), previsualice candidatos y confirme; use **Deshacer este archivado** antes de cerrar o recargar |
 | **Archivado por chat y programación** | Use `archive_list`, `archive_sessions`, `archive_history` y `archive_restore` en chats o tareas programadas para previsualizar, archivar y restaurar por espacio de trabajo |
 | **Mover entre espacios** | Haga clic derecho en una sesión estándar de la barra lateral y elija **Mover a espacio de trabajo** |
-| **Limpiar subagentes huérfanos** | Cuando se detecten subagentes de sesiones principales borradas externamente, pulse limpiar en el panel organizador para liberar espacio |
+| **Limpiar sesiones huérfanas** | Cuando se detecten subagentes o chats laterales de sesiones principales borradas externamente, pulse limpiar en el panel organizador para liberar espacio |
 | **Reconstruir caché de lista** | Si faltan entradas de caché oficial, aparecerá la tarjeta para reconstruir la caché leyendo los registros en modo solo lectura y restaurar títulos |
 | **Eliminación definitiva** | Seleccione sesiones y pulse **Eliminar** (o use el menú contextual) para borrar registros y cachés tras confirmar |
 | **Copiar ID de sesión** | Seleccione **Copiar ID de sesión** en el menú **Más acciones** |

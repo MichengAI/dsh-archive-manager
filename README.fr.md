@@ -21,7 +21,7 @@
 
 > DSH Archive Manager est un plugin maintenu par la communauté pour DeepSeek Harness (DSH), et n'est pas un produit officiel de DeepSeek AI.
 
-Ce document décrit la version **1.12.4**. Consultez le [journal des modifications](CHANGELOG.md) pour les versions publiées.
+Ce document décrit la version **1.12.5**. Consultez le [journal des modifications](CHANGELOG.md) pour les versions publiées.
 
 ## Vue d'ensemble
 
@@ -33,7 +33,7 @@ Mettez de côté vos conversations inactives et retrouvez-les au besoin, pour un
 - **Favoris et nettoyage des inactifs** : Épinglez vos discussions importantes et filtrez via **Favoris uniquement** ; prévisualisez et archivez les discussions inactives selon un seuil de jours tout en protégeant les tâches en cours, les invites en attente et les favoris, avec annulation immédiate du lot.
 - **Archivage en langage naturel et planifié** : Intègre 4 outils pour les discussions et tâches planifiées avec seuils d'inactivité par espace, historique des lots, délai de 24 h après restauration et contrôle des permissions natives DSH (sans modifier le plugin d'automatisation).
 - **Actions dans la barre latérale et déplacement entre espaces** : Faites un clic droit sur les lignes d'espace de travail ou de session dans la barre latérale pour mettre en favori, archiver, déplacer une session standard vers un autre espace ou copier/ouvrir le dossier du projet.
-- **Nettoyage des sous-agents orphelins et suppression définitive** : Détectez et nettoyez les sous-agents résiduels dont la session mère a été supprimée en externe, et purgez définitivement les sessions et journaux indésirables après confirmation.
+- **Nettoyage des sessions orphelines et suppression définitive** : Supprimez les sous-agents et discussions annexes associés avec la session mère, détectez et nettoyez les résidus dont la session mère a été supprimée en externe, et purgez définitivement les sessions et journaux indésirables après confirmation.
 - **Multilingue et compatible proxy inverse** : Prend en charge les 8 langues intégrées de DeepSeek Harness, suit le thème clair/sombre et fonctionne derrière un proxy inverse avec préfixe de chemin.
 
 ## Captures d'écran
@@ -118,7 +118,7 @@ Ouvrez **Barre latérale → Plugins → `Archive Manager`** pour configurer :
 | **Nettoyer les inactives** | Dans **Non archivées**, définissez les jours d'inactivité (1–36 500), prévisualisez les candidats et confirmez ; utilisez **Annuler cet archivage** avant de fermer ou d'actualiser |
 | **Archivage via chat et planification** | Appelez `archive_list`, `archive_sessions`, `archive_history` et `archive_restore` depuis le chat ou une tâche planifiée pour prévisualiser, archiver et restaurer par espace |
 | **Déplacer entre espaces** | Faites un clic droit sur une session standard dans la barre latérale et choisissez **Déplacer vers l'espace de travail** |
-| **Nettoyer les sous-agents orphelins** | Lorsque des sous-agents dont la session mère a été supprimée en externe sont détectés, cliquez sur nettoyer dans le panneau d'organisation pour libérer l'espace disque |
+| **Nettoyer les sessions orphelines** | Lorsque des sous-agents ou discussions annexes dont la session mère a été supprimée en externe sont détectés, cliquez sur nettoyer dans le panneau d'organisation pour libérer l'espace disque |
 | **Reconstruire le cache de liste** | Si des entrées officielles de cache manquent, cliquez sur la carte de reconstruction pour relire les journaux en lecture seule et restaurer les titres |
 | **Suppression définitive** | Sélectionnez des sessions et cliquez sur **Supprimer** (ou via le menu contextuel) pour effacer définitivement journaux et caches après confirmation |
 | **Copier l'ID de session** | Choisissez **Copier l'ID de session** dans le menu **Plus d'actions** |
