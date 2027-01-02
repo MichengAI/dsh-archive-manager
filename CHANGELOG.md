@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.12.6] - 2027-01-02
+
+### Bug Fixes & Compatibility
+
+- **Fixed session deletion errors and duplicate delete menu items on DeepSeek Harness `0.4.1-alpha.2`** (#158):
+  - **Compatible with native session deletion**: Official session deletion and archived-session deletion now coexist cleanly without interfering with each other, removing the main conversation together with its associated side chats, subagents, and temporary output files.
+  - **Single delete entry in context menus**: On hosts that provide native session deletion, the session context menu shows only the host's native **Delete** item; on `0.4.0-rc.2` and earlier hosts without native deletion, the plugin's **Delete session** item remains available with unchanged behavior.
+  - **Updated navigation and compatibility matrix**: Viewing archived conversations and clearing the view on deletion continue to work on `0.4.1-alpha.2`. Verified milestone hosts now include `0.4.1-alpha.1` and `0.4.1-alpha.2` (13 versions total), with verified version notes updated across all 9 README files.
+
 ## [1.12.5] - 2027-01-01
 
 ### Bug Fixes

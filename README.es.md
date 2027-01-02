@@ -66,7 +66,7 @@ Haga clic derecho sobre cualquier fila de espacio de trabajo o sesión en la bar
 
 Se requiere un entorno DeepSeek Harness operativo. Los ejemplos utilizan el perfil `web`; ajústelo según su entorno.
 
-- **Compatibilidad con el host**: Series DeepSeek Harness `0.2.x`–`0.4.x` (`>=0.2.2-rc.1 <0.5.0-0`), verificada en las versiones hito `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5`, `0.4.0-alpha.1`, `0.4.0-alpha.2`, `0.4.0-rc.1` y `0.4.0-rc.2`.
+- **Compatibilidad con el host**: Series DeepSeek Harness `0.2.x`–`0.4.x` (`>=0.2.2-rc.1 <0.5.0-0`), verificada en las versiones hito `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5`, `0.4.0-alpha.1`, `0.4.0-alpha.2`, `0.4.0-rc.1`, `0.4.0-rc.2`, `0.4.1-alpha.1` y `0.4.1-alpha.2`.
 - Los hosts anteriores a `0.2.2-rc.1` ya no son compatibles y los cambios importantes de `0.5.0` quedan bloqueados por el control de versiones. Quienes usen hosts entre `0.2.0-rc.1` y `0.2.1-rc.5` deben permanecer en `1.3.7`; para `0.1.x`, instalen `1.0.20`.
 - **Soporte para proxy inverso**: Funciona tras proxies inversos con prefijo de ruta (por ejemplo, `/app/dsh/`).
 

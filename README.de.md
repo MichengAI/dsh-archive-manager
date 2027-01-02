@@ -66,7 +66,7 @@ Rechtsklicken Sie auf eine beliebige Arbeitsbereichs- oder Sitzungszeile in der 
 
 Ein funktionierendes DeepSeek Harness-Setup ist erforderlich. Die Beispiele verwenden das Profil `web`; passen Sie es an Ihre Umgebung an.
 
-- **Host-Kompatibilität**: DeepSeek Harness `0.2.x`–`0.4.x`-Reihe (`>=0.2.2-rc.1 <0.5.0-0`), verifiziert über die Meilenstein-Versionen `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5`, `0.4.0-alpha.1`, `0.4.0-alpha.2`, `0.4.0-rc.1` und `0.4.0-rc.2`.
+- **Host-Kompatibilität**: DeepSeek Harness `0.2.x`–`0.4.x`-Reihe (`>=0.2.2-rc.1 <0.5.0-0`), verifiziert über die Meilenstein-Versionen `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5`, `0.4.0-alpha.1`, `0.4.0-alpha.2`, `0.4.0-rc.1`, `0.4.0-rc.2`, `0.4.1-alpha.1` und `0.4.1-alpha.2`.
 - Hosts vor `0.2.2-rc.1` werden nicht mehr unterstützt, und Breaking-Updates der Generation `0.5.0` werden durch das Versions-Gate abgefangen. Nutzer auf Hosts von `0.2.0-rc.1` bis `0.2.1-rc.5` bleiben bitte auf Version `1.3.7`; Nutzer auf `0.1.x` installieren bitte Version `1.0.20`.
 - **Reverse-Proxy-Unterstützung**: Funktioniert hinter Reverse Proxies mit Pfadpräfix (z. B. `/app/dsh/`).
 

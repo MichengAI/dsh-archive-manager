@@ -66,7 +66,7 @@ Right-click any workspace or session row in the sidebar for quick actions and cr
 
 A working DeepSeek Harness environment is required. Examples below use the `web` profile; adjust to your environment.
 
-- **Host compatibility**: DeepSeek Harness `0.2.x`–`0.4.x` series (`>=0.2.2-rc.1 <0.5.0-0`), verified across milestone versions `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5`, `0.4.0-alpha.1`, `0.4.0-alpha.2`, `0.4.0-rc.1`, and `0.4.0-rc.2`.
+- **Host compatibility**: DeepSeek Harness `0.2.x`–`0.4.x` series (`>=0.2.2-rc.1 <0.5.0-0`), verified across milestone versions `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5`, `0.4.0-alpha.1`, `0.4.0-alpha.2`, `0.4.0-rc.1`, `0.4.0-rc.2`, `0.4.1-alpha.1`, and `0.4.1-alpha.2`.
 - Hosts prior to `0.2.2-rc.1` are no longer supported, and `0.5.0` breaking releases are blocked by the version gate. Users on hosts `0.2.0-rc.1` through `0.2.1-rc.5` should stay on `1.3.7`; users on `0.1.x` hosts should install `1.0.20`.
 - **Reverse proxy support**: Works behind path-prefixed reverse proxies (e.g. `/app/dsh/`).
 
