@@ -33,8 +33,7 @@ export function startArchiveClient(require: HostRequire) {
 		let react_jsx_runtime = require("react/jsx-runtime");
 		let react = require("react");
 		let _deepseek_ai_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
-		/**
-		 * 宿主是否提供原生上下文菜单服务：提供时 slot 版会话菜单项让位给原生注册，避免同一操作出现两次。
+		/** 宿主是否提供原生上下文菜单服务：提供时 slot 版会话菜单项让位给原生注册，避免同一操作出现两次。
 		 * 只依赖注入进来的 get，便于自测覆盖「服务缺失 / register 非函数 / get 抛错」三种降级路径。
 		 */
 		function hasNativeContextMenuService(get: (name: "contextMenus") => unknown): boolean {
@@ -48,6 +47,20 @@ export function startArchiveClient(require: HostRequire) {
 		/** 宿主提供原生工作区批量归档时隐藏插件右键归档项，避免同位置出现重复操作。 */
 		function hasNativeWorkspaceArchive(workspaces: Pick<Workspaces, "archiveAllSessions"> | null | undefined): boolean {
 			return typeof workspaces?.archiveAllSessions === "function";
+		}
+		/**
+		 * 宿主工作区快照声明布尔型 `capabilities.sessionDelete`（0.4.1-alpha.2+）时由宿主接管删除入口：
+		 * - `true`：宿主原生菜单已提供删除，隐藏插件项避免双菜单；
+		 * - `false`：宿主持久化不支持删除（或首帧基线未到达），隐藏插件项避免必败按钮并保持与宿主一致；
+		 * - 缺失或非布尔值（老宿主或异常快照）：返回 `false`，继续显示插件删除项。
+		 */
+		function hasNativeSessionDelete(workspaces: { list?: { getSnapshot?: () => unknown } } | null | undefined): boolean {
+			try {
+				const snapshot = workspaces?.list?.getSnapshot?.() as { capabilities?: { sessionDelete?: unknown } } | null | undefined;
+				return typeof snapshot?.capabilities?.sessionDelete === "boolean";
+			} catch {
+				return false;
+			}
 		}
 		/**
 		 * 移动会话菜单依赖宿主 MenuSurface 与 MenuItemButton。
@@ -261,10 +274,10 @@ export function startArchiveClient(require: HostRequire) {
 					sourceLocation: { file: "@michengai/dsh-archive-manager/lib/workspace.js", line: 1, column: 1 }
 				},
 				{
-					id: "@michengai/dsh-archive-manager#workspaceRegistry/deleteSession",
+					id: "@michengai/dsh-archive-manager#workspaceRegistry/deleteManagedSession",
 					service: "workspaceRegistry",
 					namespace: "workspaceRegistry",
-					method: "deleteSession",
+					method: "deleteManagedSession",
 					invocation: { kind: "direct" },
 					parameters: [{
 						name: "sessionId",
@@ -5215,7 +5228,7 @@ export function startArchiveClient(require: HostRequire) {
 					const registry = ctx.get("remote.workspaceRegistry");
 					if (!registry) throw new Error(ctx.locale.bind(NS)("service.unavailable"));
 					const beforeView = captureDeleteViewState(ctx.sessions, [id]);
-					const result = await registry.deleteSession(id);
+					const result = await registry.deleteManagedSession(id);
 					if (!result.ok) throw new Error(result.error.message);
 					clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, [id], {
 						archivedSessionIds: archivedSessionIdsAt(),
@@ -5231,7 +5244,7 @@ export function startArchiveClient(require: HostRequire) {
 				const registry = ctx.get("remote.workspaceRegistry");
 				if (registry === void 0) throw new Error("archive-manager remote service is unavailable");
 				const beforeView = captureDeleteViewState(ctx.sessions, [sessionId]);
-				const result = await registry.deleteSession(sessionId);
+				const result = await registry.deleteManagedSession(sessionId);
 				if (!result.ok) throw new Error(result.error.message);
 				clearDeletedSessionView(uiWorkspaceAt(), ctx.sessions, beforeView, [sessionId], {
 					archivedSessionIds: archivedSessionIdsAt(),
@@ -5311,9 +5324,24 @@ export function startArchiveClient(require: HostRequire) {
 					return undefined;
 				}
 			});
+			const readWorkspaces = () => {
+				try {
+					return ctx.workspaces;
+				} catch {
+					return undefined;
+				}
+			};
+			const readWorkspacesList = () => {
+				try {
+					return ctx.workspaces?.list;
+				} catch {
+					return undefined;
+				}
+			};
+			const isNativeSessionDeleteManaged = () => hasNativeSessionDelete(readWorkspaces());
 			const shouldSlotYieldToNative = () => isNativeSessionMenuMounted && hasNativeContextMenus();
 			function DeleteSessionMenuItem({ sessionId, displayTitle: title, useMenuOpenState, t }: { sessionId: string; displayTitle: string; useMenuOpenState: () => readonly [boolean, (open: boolean) => void]; t: Translate }) {
-				if (shouldSlotYieldToNative()) return null;
+				if (shouldSlotYieldToNative() || isNativeSessionDeleteManaged()) return null;
 				const [, setMenuOpen] = useMenuOpenState();
 				const Item = _deepseek_ai_dsh_client_ui_primitives.MenuItemButton;
 				const icon = (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconTrashOutlineRegular, { size: 14 });
@@ -6605,8 +6633,12 @@ export function startArchiveClient(require: HostRequire) {
 						id: "archive-manager.session-delete",
 						target: "session",
 						order: 9999,
-						observe: () => [ctx.locale],
+						observe: () => {
+							const list = readWorkspacesList();
+							return list ? [list, ctx.locale] : [ctx.locale];
+						},
 						resolve: ({ sessionId, displayTitle }: { sessionId: string; displayTitle?: string }) => {
+							if (isNativeSessionDeleteManaged()) return [];
 							const t = getTranslator();
 							return [{
 								id: "delete-session",
@@ -6981,6 +7013,7 @@ export function startArchiveClient(require: HostRequire) {
             forkWithFeedback,
             hasNativeContextMenuService,
             hasNativeWorkspaceArchive,
+            hasNativeSessionDelete,
 			favoritesOnlyVisibility,
 			favoriteGroupPredicate,
 			createFavoriteRowStore,

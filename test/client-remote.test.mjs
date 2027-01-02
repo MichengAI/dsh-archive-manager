@@ -91,7 +91,7 @@ root.provide("connection", {
 		},
 		async call(channel, endpoint, payload, signal) {
 			calls.push({ channel, endpoint, payload, signal });
-			const value = endpoint === "workspaceRegistry/deleteSession" ? { deleted: true }
+			const value = endpoint === "workspaceRegistry/deleteManagedSession" ? { deleted: true }
 				: /workspaceRegistry\/search(?:Session|Archived)Content$/.test(endpoint) ? { items: [{ sessionId: "s1", seq: 0, snippet: "正文" }], failures: [] }
 				: endpoint === "workspaceRegistry/previewArchivedSession" ? { sessionId: "s1", messages: [], hasEarlier: false, hasLater: false }
 				: endpoint === "workspaceRegistry/cleanOrphanSubagents" ? { cleanedSessionIds: ["s1"], skippedSessionIds: [], failures: [] }
@@ -130,9 +130,9 @@ test("$mount registers the namespace; ctx.get resolves it and dispatches through
 		assert.equal(calls[0].endpoint, "workspaceRegistry/unarchiveSession");
 		// the gateway builds args as a null-prototype object; compare JSON-normalized
 		assert.deepEqual(JSON.parse(JSON.stringify(calls[0].payload)), { args: { sessionId: "s1" } });
-		const result2 = await registry.deleteSession("s1");
+		const result2 = await registry.deleteManagedSession("s1");
 		assert.deepEqual(result2, { ok: true, value: { deleted: true } });
-		assert.equal(calls[1].endpoint, "workspaceRegistry/deleteSession");
+		assert.equal(calls[1].endpoint, "workspaceRegistry/deleteManagedSession");
 		assert.deepEqual(JSON.parse(JSON.stringify(calls[1].payload)), { args: { sessionId: "s1" } });
 		const result3 = await registry.deleteArchivedSessions({ scope: "all" });
 		assert.deepEqual(result3, { ok: true, value: { requestedSessionIds: ["s1"], deletedSessionIds: ["s1"], skippedSessionIds: [], failures: [] } });
@@ -201,16 +201,27 @@ test("proxy property path (ctx.remote.workspaceRegistry) without inject declares
 });
 
 test("proxy property path works when the service name is declared in inject (consumer pattern)", async () => {
-	const fiber = root.plugin({
-		inject: ["remote", "typert", "remote.workspaceRegistry"],
+	// 挂载 fiber 与消费 fiber 分离：0.4.1-alpha.2 起 $mount 会随挂载 fiber 卸载而撤回，
+	// 此处显式持有 mountFiber 以兼容新旧宿主。
+	const mountFiber = root.plugin({
+		inject: ["remote", "typert"],
 		apply: async (ctx) => {
-			// a consumer fiber never mounts the contribution itself; here the
-			// root-mounted namespace (previous tests) satisfies the inject
-			assert.equal(typeof ctx.remote.workspaceRegistry.unarchiveSession, "function");
-			assert.equal(typeof ctx.remote.workspaceRegistry.deleteArchivedSessions, "function");
-			assert.equal(typeof ctx.remote.workspaceRegistry.archivedSessionMetadata, "function");
+			await ctx.remote.$mount(contribution);
 		}
 	});
-	await fiber;
-	await fiber.dispose();
+	await mountFiber;
+	try {
+		const fiber = root.plugin({
+			inject: ["remote", "typert", "remote.workspaceRegistry"],
+			apply: async (ctx) => {
+				assert.equal(typeof ctx.remote.workspaceRegistry.unarchiveSession, "function");
+				assert.equal(typeof ctx.remote.workspaceRegistry.deleteArchivedSessions, "function");
+				assert.equal(typeof ctx.remote.workspaceRegistry.archivedSessionMetadata, "function");
+			}
+		});
+		await fiber;
+		await fiber.dispose();
+	} finally {
+		await mountFiber.dispose();
+	}
 });

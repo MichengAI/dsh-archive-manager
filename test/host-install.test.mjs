@@ -3,13 +3,19 @@
 // 并须经真实 typert registry + api-gateway 派发。停用后官方实例必须恢复原样。
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { TypertRegistry } from "@deepseek-ai/dsh-typert-registry";
 import { TypertGatewayService } from "@deepseek-ai/dsh-api-gateway";
 import { WorkspaceRegistry } from "@deepseek-ai/dsh-workspace";
 import { SessionProjectionCache } from "@deepseek-ai/dsh-session-projection-cache";
+import { sessionDir } from "@deepseek-ai/dsh-spill-local";
 import { remoteMethods } from "@deepseek-ai/dsh-typert-protocol";
 import { apply, inject } from "../lib/host-install.js";
+import { cleanSessionSpill } from "../lib/workspace.js";
 import { gatewayCall } from "./helpers/gateway-peer.mjs";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -22,7 +28,7 @@ const ARCHIVE_ENDPOINTS = [
 	"cleanDeletedWorkspaces",
 	"cleanOrphanSubagents",
 	"deleteArchivedSessions",
-	"deleteSession",
+	"deleteManagedSession",
 	"diagnoseDeletedWorkspaces",
 	"diagnoseOrphanSubagents",
 	"diagnoseReattachableWorkspaces",
@@ -56,6 +62,9 @@ function fakeDomain() {
 				values: () => records.values(),
 				put: async (id, value) => { records.set(id, value); },
 				delete: async (id) => records.delete(id),
+				deleteMany: async (ids) => {
+					for (const id of ids) records.delete(id);
+				},
 				update: async (id, change) => {
 					const next = change(records.get(id));
 					records.set(id, next);
@@ -110,7 +119,8 @@ async function mountOfficialHost({ fileUploads } = {}) {
 	const enable = async () => {
 		const fiber = ctx.plugin({ name: "archive-manager-host", apply, inject });
 		await fiber;
-		return fiber;
+		// cordis@4.3.1-alpha.3 起 Fiber 带 then()，async 函数直接 return fiber 会被 Promise 解包为 undefined。
+		return { dispose: () => fiber.dispose() };
 	};
 	return { ctx, registry, cache, captured, call, enable };
 }
@@ -226,7 +236,7 @@ test("物理删除直接清理官方缓存表，不安装墓碑写入守护", as
 	try {
 		assert.equal(host.cache.table, officialTable, "安装不替换官方缓存表");
 		assert.equal(typeof host.cache.delete, "undefined", "不添加缓存删除或墓碑 API");
-		assert.deepEqual(await host.call("workspaceRegistry/deleteSession", { sessionId: "stale" }), { ok: true, value: { deleted: true } });
+		assert.deepEqual(await host.call("workspaceRegistry/deleteManagedSession", { sessionId: "stale" }), { ok: true, value: { deleted: true } });
 		assert.equal(officialTable.has("stale"), false);
 		await host.cache.put("deleted", { formatVersion: 4, createdAt: 1 }, {});
 		assert.equal(officialTable.has("deleted"), true, "官方缓存写入不再被删除墓碑拦截");
@@ -355,4 +365,276 @@ test("P2-9 回归: 安装入口按需挂载 4 个归档工具且不提供 archiv
 	await fiber2.dispose();
 	await tick();
 	assert.equal(registered.size, 0);
+});
+
+test("Issue #158: overlay 不覆盖宿主 deleteSession、不挂插件 deleteSession Remote 标记且卸载完整还原", async () => {
+	const host = await mountOfficialHost();
+	const originalDeleteSession = host.registry.deleteSession;
+	const hadOwnDeleteSession = Object.hasOwn(host.registry, "deleteSession");
+	const hostReturn = ["root-s1", "child-s1", "side-s1"];
+	const customHostDelete = async (id) => {
+		assert.equal(id, "root-s1");
+		return hostReturn;
+	};
+	host.registry.deleteSession = customHostDelete;
+
+	const fiber = await host.enable();
+	try {
+		assert.equal(host.registry.deleteSession, customHostDelete, "overlay 不得替换宿主 deleteSession 引用");
+		assert.deepEqual([...await host.registry.deleteSession("root-s1")], hostReturn, "宿主 deleteSession 返回值必须保持可迭代");
+		const methods = remoteMethods(host.registry).map((marker) => marker.method);
+		assert.equal(methods.includes("deleteSession"), false, "overlay 不得向宿主原型挂插件 deleteSession Remote 标记");
+		assert.equal(methods.includes("deleteManagedSession"), true);
+		assert.equal(host.captured.matches("workspaceRegistry/deleteSession"), false);
+		assert.equal(host.captured.matches("workspaceRegistry/deleteManagedSession"), true);
+	} finally {
+		await fiber.dispose();
+	}
+	assert.equal(host.registry.deleteSession, customHostDelete, "卸载后不得破坏宿主 deleteSession");
+	assert.equal(host.registry.deleteManagedSession, undefined);
+	assert.equal(Object.hasOwn(host.registry, "deleteSession"), true);
+	// 恢复原型引用避免影响其他用例
+	if (!hadOwnDeleteSession) delete host.registry.deleteSession;
+	assert.equal(host.registry.deleteSession, originalDeleteSession);
+});
+
+test("Issue #158 (W5/W6): 安装后篡改 registry.deleteSession 仍委托 WeakMap 中的原始宿主方法，停用重装会刷新缓存", async () => {
+	const host = await mountOfficialHost();
+	const originalProto = Object.getPrototypeOf(host.registry);
+	const hostProto = Object.create(originalProto);
+	Object.defineProperty(hostProto, "canDeleteSessions", {
+		configurable: true,
+		get: () => true,
+	});
+	Object.setPrototypeOf(host.registry, hostProto);
+	host.ctx.sessionPersistence.capabilities = () => ({ delete: true });
+	host.ctx.sessionPersistence.reserveDeletion = async () => ({ delete: async () => {}, release: async () => {} });
+	host.ctx.sessionPersistence.stat = async () => ({ header: { id: "s-live" } });
+	host.ctx.sessionPersistence.list = async () => [{ header: { id: "s-live" } }];
+
+	const savedCalls = [];
+	const wrapperCalls = [];
+	const hostDeleteV1 = async (id) => {
+		savedCalls.push(`v1:${id}`);
+		return [id];
+	};
+	const hostDeleteV2 = async (id) => {
+		savedCalls.push(`v2:${id}`);
+		return [id];
+	};
+	host.registry.deleteSession = hostDeleteV1;
+
+	const first = await host.enable();
+	try {
+		// 安装完成后替换为 wrapper/spy，deleteManagedSession 仍应调安装时保存的 hostDeleteV1
+		host.registry.deleteSession = async (id) => {
+			wrapperCalls.push(id);
+			throw new Error("should not call post-install wrapper");
+		};
+		assert.deepEqual(await host.registry.deleteManagedSession("s-live"), { deleted: true });
+		assert.deepEqual(savedCalls, ["v1:s-live"]);
+		assert.deepEqual(wrapperCalls, []);
+	} finally {
+		await first.dispose();
+	}
+
+	// dispose() 清空 WeakMap 后重装，应捕获并使用新的 hostDeleteV2
+	host.registry.deleteSession = hostDeleteV2;
+	const second = await host.enable();
+	try {
+		assert.deepEqual(await host.registry.deleteManagedSession("s-live"), { deleted: true });
+		assert.deepEqual(savedCalls, ["v1:s-live", "v2:s-live"]);
+	} finally {
+		await second.dispose();
+		delete host.registry.deleteSession;
+		Object.setPrototypeOf(host.registry, originalProto);
+	}
+});
+
+test("Issue #158 (P1-1): workspace/session-deleted 监听器清理原生删除与部分失败的 spill 目录，容忍非法载荷且停用后注销", async (t) => {
+	const spillRoot = await mkdtemp(join(tmpdir(), "dsh-am-spill-158-"));
+	t.after(async () => {
+		await rm(spillRoot, { recursive: true, force: true });
+	});
+	const createSpillFile = async (sessionId) => {
+		const dir = sessionDir(spillRoot, sessionId);
+		await mkdir(dir, { recursive: true });
+		await writeFile(join(dir, "output.txt"), "spill", "utf8");
+		return dir;
+	};
+
+	const host = await mountOfficialHost();
+	host.ctx.provide("spillStore", { root: spillRoot });
+
+	const rootDir = await createSpillFile("native-root");
+	const childDir = await createSpillFile("native-child");
+	const sideDir = await createSpillFile("native-side");
+	const goneDir = await createSpillFile("partial-gone");
+	const survivingDir = await createSpillFile("partial-surviving");
+	const validPayloadDir = await createSpillFile("mixed-valid");
+	const afterDisposeDir = await createSpillFile("after-dispose");
+
+	const fiber = await host.enable();
+	try {
+		// 1. 原生删除（不经过 deleteManagedSession RPC）
+		await host.ctx.parallel("workspace/session-deleted", {
+			sessionIds: ["native-root", "native-child", "native-side"],
+		});
+		assert.equal(existsSync(rootDir), false);
+		assert.equal(existsSync(childDir), false);
+		assert.equal(existsSync(sideDir), false);
+
+		// 2. 宿主部分失败：先 announceDeletion(gone) 再抛 WorkspaceSessionDeleteFailedError
+		const partialDelete = async () => {
+			await host.ctx.parallel("workspace/session-deleted", { sessionIds: ["partial-gone"] });
+			const err = new Error("partial failure");
+			err.name = "WorkspaceSessionDeleteFailedError";
+			throw err;
+		};
+		await assert.rejects(() => partialDelete(), (err) => err.name === "WorkspaceSessionDeleteFailedError");
+		assert.equal(existsSync(goneDir), false, "部分失败中已消失成员的 spill 仍应被清理");
+		assert.equal(existsSync(survivingDir), true, "部分失败中仍存活成员的 spill 必须保留");
+
+		// 3. 非法载荷不抛错，混合数组中的合法字符串 ID 仍会被清理
+		// 注意：0.4.1-alpha.2 的官方 SessionProjectionCache 自身也监听 workspace/session-deleted 且未判空，
+		// 仅忽略来自官方 SessionProjectionCache 的 TypeError，其余异常（含插件监听器）仍严格失败。
+		const assertPluginListenerSafe = async (payload, label) => {
+			try {
+				await host.ctx.parallel("workspace/session-deleted", payload);
+			} catch (error) {
+				const errors = error instanceof AggregateError ? error.errors : [error];
+				const onlyOfficialCacheError = errors.every((e) => {
+					if (!(e instanceof TypeError)) return false;
+					const msg = String(e.message ?? "");
+					const frames = String(e.stack ?? "").split(/\r?\n/).slice(1);
+					const officialFrameRe = /[\\/]dsh-session-projection-cache[\\/]lib[\\/]index\.js:/;
+					// null/undefined 载荷在官方监听器解构 { sessionIds } 时抛错（顶帧为官方文件）
+					if (/Cannot destructure property 'sessionIds'/.test(msg)) {
+						return officialFrameRe.test(frames[0] ?? "");
+					}
+					// {} 载荷把 undefined 传给 deleteMany 迭代抛错（顶帧为 deleteMany，次帧为官方文件）
+					if (/not iterable/i.test(msg)) {
+						return /deleteMany/.test(frames[0] ?? "") && officialFrameRe.test(frames[1] ?? "");
+					}
+					return false;
+				});
+				assert.ok(onlyOfficialCacheError, `${label} 中出现非官方缓存监听器异常: ${String(error)}`);
+			}
+		};
+		for (const badPayload of [null, undefined, { sessionIds: "not-array" }, {}]) {
+			await assertPluginListenerSafe(badPayload, `badPayload=${JSON.stringify(badPayload)}`);
+		}
+		await assertPluginListenerSafe({ sessionIds: [123, "", null, "mixed-valid"] }, "mixed-array");
+		assert.equal(existsSync(validPayloadDir), false);
+	} finally {
+		await fiber.dispose();
+	}
+
+	// 4. 停用后监听已注销，不再清理 spill
+	await host.ctx.parallel("workspace/session-deleted", { sessionIds: ["after-dispose"] });
+	assert.equal(existsSync(afterDisposeDir), true);
+});
+
+test("Issue #158 (Round 2 P3-1): workspace/session-deleted 在 dispose 与初始化失败路径都会显式调用 unsub", async () => {
+	const createFakeCtx = ({ failRegister = false } = {}) => {
+		const calls = [];
+		let unsubCount = 0;
+		const registry = {};
+		const ctx = {
+			workspaceRegistry: registry,
+			sessionPersistence: {},
+			typert: {
+				register() {
+					if (failRegister) throw new Error("register boom");
+					return () => {};
+				},
+			},
+			logger: { warn() {} },
+			get(name) {
+				if (name === "workspaceRegistry") return registry;
+				if (name === "typert") return ctx.typert;
+				return undefined;
+			},
+			on(event, listener) {
+				calls.push({ event, listener });
+				return () => {
+					unsubCount += 1;
+				};
+			},
+		};
+		return { ctx, calls, getUnsubCount: () => unsubCount };
+	};
+
+	// 正常卸载路径：不销毁 ctx 也必须显式调用返回 disposer 里的 unsub
+	const normal = createFakeCtx();
+	const dispose = await apply(normal.ctx);
+	assert.equal(normal.calls.length, 1);
+	assert.equal(normal.calls[0].event, "workspace/session-deleted");
+	assert.equal(normal.getUnsubCount(), 0);
+	await dispose();
+	assert.equal(normal.getUnsubCount(), 1, "dispose() 必须显式注销 workspace/session-deleted 监听");
+
+	// 中途失败路径：bindArchiveManagerRemote 抛错时 catch -> dispose() 也必须显式注销
+	const failing = createFakeCtx({ failRegister: true });
+	await assert.rejects(() => apply(failing.ctx), /register boom/);
+	assert.equal(failing.calls.length, 1);
+	assert.equal(failing.getUnsubCount(), 1, "apply() 中途抛错时必须显式注销 workspace/session-deleted 监听");
+});
+
+test("Issue #158 (Round 2 P3-2): cleanSessionSpill 拒绝空/非字符串 root 与 sessionId，并吞掉 get/rm 异常且记警告", async (t) => {
+	const tmpCwd = await mkdtemp(join(tmpdir(), "dsh-am-spill-cwd-"));
+	t.after(async () => {
+		await rm(tmpCwd, { recursive: true, force: true });
+	});
+	const relDir = sessionDir("", "s-empty-root");
+	const absRelDir = join(tmpCwd, relDir);
+	await mkdir(absRelDir, { recursive: true });
+	await writeFile(join(absRelDir, "keep.txt"), "keep", "utf8");
+
+	const prevCwd = process.cwd();
+	process.chdir(tmpCwd);
+	try {
+		const warnings = [];
+		// 1. 空 root 与非字符串 root 不得退化为相对 cwd 删除
+		await cleanSessionSpill({ get: () => ({ root: "" }), logger: { warn: (m) => warnings.push(String(m)) } }, "s-empty-root");
+		await cleanSessionSpill({ get: () => ({ root: 123 }), logger: { warn: (m) => warnings.push(String(m)) } }, "s-empty-root");
+		assert.equal(existsSync(absRelDir), true, "空或非字符串 spill.root 绝不能删除 cwd 下同名目录");
+		assert.equal(warnings.length, 0);
+
+		// 2. 空/非字符串 sessionId 直接跳过，不调用 ctx.get
+		let getCalls = 0;
+		const countingCtx = { get: () => { getCalls += 1; return { root: tmpCwd }; } };
+		await cleanSessionSpill(countingCtx, "");
+		await cleanSessionSpill(countingCtx, /** @type {any} */ (null));
+		assert.equal(getCalls, 0);
+
+		// 3. ctx.get("spillStore") 抛错被吞掉并记录警告
+		await assert.doesNotReject(() =>
+			cleanSessionSpill(
+				{
+					get() { throw new Error("proxy disposed"); },
+					logger: { warn: (m) => warnings.push(String(m)) },
+				},
+				"s-get-throw",
+			),
+		);
+		assert.equal(warnings.length, 1);
+		assert.match(warnings[0], /proxy disposed/);
+
+		// 4. rm 失败（含 NUL 字节的路径在 Windows/POSIX 均会稳定触发 ERR_INVALID_ARG_VALUE）被吞掉并记录警告
+		const warnBeforeRm = warnings.length;
+		await assert.doesNotReject(() =>
+			cleanSessionSpill(
+				{
+					get: () => ({ root: "invalid\0root" }),
+					logger: { warn: (m) => warnings.push(String(m)) },
+				},
+				"s-rm-fail",
+			),
+		);
+		assert.equal(warnings.length, warnBeforeRm + 1);
+		assert.match(warnings[warnBeforeRm], /spill cleanup/);
+	} finally {
+		process.chdir(prevCwd);
+	}
 });

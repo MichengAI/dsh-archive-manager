@@ -451,3 +451,51 @@ test("captureDeleteViewState 沿 side/subagent 链向上追溯且不吞 fork/rew
   assert.equal(rewindBefore.viewedBeforeId, "rewind");
   assert.deepEqual([...rewindBefore.affectedTargets], ["rewind"]);
 });
+
+test("allowArchivedNavigation: 0.4.1-alpha.2 clearHiddenCurrent 适配、恢复与 deletingSessionIds 边界", () => {
+  const byId = { old: { id: "old", retainedBy: {} } };
+  let cleared = 0;
+  let deletingSessionIds;
+  const sessions = {
+    list: { getSnapshot: () => ({ byId }) },
+    retain() { return { sessionId: "old", release() {} }; },
+  };
+  const workspaces = {
+    list: { getSnapshot: () => ({ archivedSessionIds: ["old"], deletingSessionIds }) },
+  };
+  const originalClear = function () {
+    cleared++;
+    byId.old = { id: "old", retainedBy: {} };
+    return true;
+  };
+  const navigation = {
+    clearHiddenCurrent: originalClear,
+    openSession(id) {
+      byId[id] = { id, retainedBy: { mainView: 1 } };
+      this.clearHiddenCurrent();
+    },
+  };
+
+  const guard = allowArchivedNavigation(navigation, sessions, workspaces, { warn() {} });
+  // 显式打开归档会话：clearHiddenCurrent 被拦截，保留 mainView
+  guard.open("old");
+  assert.equal(cleared, 0);
+  assert.equal(byId.old.retainedBy.mainView, 1);
+
+  // 非数组 deletingSessionIds（字符串/对象/数字）不得误放行或抛 TypeError
+  for (const badDeleting of ["old", "old-2", { includes: () => true }, 42, null, undefined]) {
+    deletingSessionIds = badDeleting;
+    assert.equal(navigation.clearHiddenCurrent(), false, `非数组 deletingSessionIds=${String(badDeleting)} 不得放行清理`);
+    assert.equal(cleared, 0);
+  }
+
+  // 数组 deletingSessionIds 包含当前会话时放行宿主清理
+  deletingSessionIds = ["old"];
+  assert.equal(navigation.clearHiddenCurrent(), true);
+  assert.equal(cleared, 1);
+
+  // dispose 必须精确恢复原始 clearHiddenCurrent 描述符并执行一次清理
+  guard.dispose();
+  assert.equal(navigation.clearHiddenCurrent, originalClear);
+  assert.equal(cleared, 2);
+});

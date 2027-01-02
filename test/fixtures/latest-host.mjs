@@ -219,7 +219,13 @@ for (const compression of ["none", "zstd"]) {
 		env.ctx.on("api-session/removed", (id) => removed.push(id));
 		// 紧接写入执行删除，不在两者之间主动 flush 或等待后台批量定时器。
 		const event = session.append("session/title", { title: "实时删除回归", messageSeqs: [], source: { kind: "user" } });
-		await env.registry.deleteSession(session.id);
+		// 0.4.1-alpha.2 起 deleteManagedSession 委托宿主 deleteSession（由 workspace/session-stop 释放写句柄）；
+		// 此处直接验证批量路径仍复用的 deleteSessionCore 实时会话落盘与分离屏障。
+		if ("canDeleteSessions" in env.registry) {
+			await env.registry.deleteSessionCore(session.id);
+		} else {
+			await env.registry.deleteManagedSession(session.id);
+		}
 		assert.deepEqual(
 			flushedEvents,
 			[event],
@@ -471,7 +477,7 @@ test("诊断路径指向尚不存在的新代际时仍清除宿主可读的旧�
 	});
 	await env.registry.archiveSession(header.id);
 	assert.equal((await env.persistence.list()).length, 1);
-	await env.registry.deleteSession(header.id);
+	await env.registry.deleteManagedSession(header.id);
 	assert.deepEqual(await env.persistence.list(), []);
 	await assert.rejects(access(directory), { code: "ENOENT" });
 });

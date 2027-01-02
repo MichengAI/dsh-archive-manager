@@ -9,6 +9,7 @@ export interface SessionNavigationSource {
 }
 export interface NavigationSource {
   clearArchivedCurrent?: (...args: unknown[]) => unknown;
+  clearHiddenCurrent?: (...args: unknown[]) => unknown;
   openSession?(id: string): unknown;
   clearMain?(...args: unknown[]): unknown;
   startSession?(id?: string): unknown;
@@ -198,20 +199,31 @@ export async function openArchivedConversation(actions: { prepare?(id: string): 
 }
 
 /** 仅放行显式打开的归档；保留官方导航实例和其他归档清理行为。 */
-export function allowArchivedNavigation(navigation: NavigationSource | undefined, sessions: SessionNavigationSource, workspaces: { list: Snapshot<ArchiveState> }, { onOpened = () => {}, beginNavigation, warn = (...args) => console.warn(...args) }: NavigationOptions = {}) {
+export function allowArchivedNavigation(navigation: NavigationSource | undefined, sessions: SessionNavigationSource, workspaces: { list: Snapshot<ArchiveState & { deletingSessionIds?: readonly string[] }> }, { onOpened = () => {}, beginNavigation, warn = (...args) => console.warn(...args) }: NavigationOptions = {}) {
   let allowed: string | undefined;
-  const original = navigation?.clearArchivedCurrent;
-  const descriptor = navigation && Object.getOwnPropertyDescriptor(navigation, "clearArchivedCurrent");
+  // 0.4.1-alpha.2 起宿主将 clearArchivedCurrent 重命名为 clearHiddenCurrent，并同时检查 deletingSessionIds。
+  const methodName: "clearHiddenCurrent" | "clearArchivedCurrent" =
+    navigation && typeof navigation.clearHiddenCurrent === "function"
+      ? "clearHiddenCurrent"
+      : "clearArchivedCurrent";
+  const original = navigation?.[methodName];
+  const descriptor = navigation && Object.getOwnPropertyDescriptor(navigation, methodName);
   const viewing = (id: string) => sessionIsCurrent(sessions.list.getSnapshot(), id, sessions);
   const wrapped = function (this: NavigationSource, ...args: unknown[]) {
-    if (allowed !== undefined && viewing(allowed) && workspaces.list.getSnapshot().archivedSessionIds.includes(allowed)) return false;
+    if (allowed !== undefined && viewing(allowed)) {
+      const snapshot = workspaces.list.getSnapshot();
+      const isDeleting = Array.isArray(snapshot.deletingSessionIds) && snapshot.deletingSessionIds.includes(allowed);
+      if (snapshot.archivedSessionIds.includes(allowed) && !isDeleting) {
+        return false;
+      }
+    }
     allowed = undefined;
     return original?.apply(this, args);
   };
-  const ownsWrapper = () => navigation && Object.getOwnPropertyDescriptor(navigation, "clearArchivedCurrent")?.value === wrapped;
+  const ownsWrapper = () => navigation && Object.getOwnPropertyDescriptor(navigation, methodName)?.value === wrapped;
   if (navigation && typeof original === "function") {
     try {
-      navigation.clearArchivedCurrent = wrapped;
+      navigation[methodName] = wrapped;
       if (!ownsWrapper()) throw new Error("导航方法未接纳归档适配");
     } catch (error) {
       warn("archive-manager: 无法适配归档导航，请恢复会话后打开。", error);
@@ -242,9 +254,9 @@ export function allowArchivedNavigation(navigation: NavigationSource | undefined
     dispose() {
       allowed = undefined;
       // Cordis 读取方法时会绑定代理；用自有描述符核对，避免误判为其他插件覆盖。
-      if (!navigation || Object.getOwnPropertyDescriptor(navigation, "clearArchivedCurrent")?.value !== wrapped) return;
-      if (descriptor) Object.defineProperty(navigation, "clearArchivedCurrent", descriptor);
-      else delete navigation.clearArchivedCurrent;
+      if (!navigation || Object.getOwnPropertyDescriptor(navigation, methodName)?.value !== wrapped) return;
+      if (descriptor) Object.defineProperty(navigation, methodName, descriptor);
+      else delete navigation[methodName];
       original?.call(navigation);
     }
   };

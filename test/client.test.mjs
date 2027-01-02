@@ -1156,7 +1156,7 @@ test("deleteSession 与 deleteArchivedSessions 在宿主删除返回后立即完
 	let refreshCalls = 0;
 	let refreshMode = "resolve";
 	const fakeRegistry = {
-		deleteSession: async (sessionId) => ({ ok: true, value: { deleted: true, sessionId } }),
+		deleteManagedSession: async (sessionId) => ({ ok: true, value: { deleted: true, sessionId } }),
 		deleteArchivedSessions: async (target) => ({
 			ok: true,
 			value: {
@@ -1696,7 +1696,7 @@ test("deleteSession 与 deleteArchivedSessions 仅在删掉当前正在查看的
 			selectPanel: (...args) => { layoutCalls.push({ method: "selectPanel", args }); },
 		};
 		const fakeRegistry = {
-			deleteSession: async (sessionId) => {
+			deleteManagedSession: async (sessionId) => {
 				if (options.failSingle) return { ok: false, error: { message: "delete failed" } };
 				if (options.onSingleRpc) options.onSingleRpc({ sessionId, byId, archivedSessionIds, retainMainView });
 				else {
@@ -2622,3 +2622,168 @@ test("archive-manager.workspace-archive: 归档空闲工作区立即生效并清
 			globalThis.cancelAnimationFrame = previous.cancelRaf;
 		}
 	});
+
+test("Issue #158: hasNativeSessionDelete 判定边界（布尔即接管、非布尔拒绝）与原生/slot 菜单异常隔离", async () => {
+	const { hasNativeSessionDelete } = bundle.__test;
+	assert.equal(hasNativeSessionDelete(undefined), false);
+	assert.equal(hasNativeSessionDelete({}), false);
+	assert.equal(hasNativeSessionDelete({ list: { getSnapshot: () => ({ items: [], archivedSessionIds: [] }) } }), false);
+	assert.equal(hasNativeSessionDelete({ list: { getSnapshot: () => ({ capabilities: { sessionDelete: false } }) } }), true, "false 表示宿主持久化不支持删除（或首帧未到达），由宿主接管并隐藏插件项");
+	assert.equal(hasNativeSessionDelete({ list: { getSnapshot: () => ({ capabilities: { sessionDelete: true } }) } }), true);
+	for (const nonBool of ["yes", 1, {}, null, undefined]) {
+		assert.equal(hasNativeSessionDelete({ list: { getSnapshot: () => ({ capabilities: { sessionDelete: nonBool } }) } }), false, `非布尔值 ${String(nonBool)} 不得误判为宿主接管`);
+	}
+	assert.equal(hasNativeSessionDelete({ list: { getSnapshot: () => { throw new Error("boom"); } } }), false);
+
+	// 1. 原生菜单：observe 含 workspaces.list 与 locale，capabilities.sessionDelete 为布尔时均隐藏、缺失时显示
+	const sessionMenuSlot = "sidebar.workspaces.session.menu.item";
+	let capabilities = { sessionDelete: false };
+	const workspacesList = { getSnapshot: () => ({ items: [], archivedSessionIds: [], capabilities }) };
+	const locale = { register: () => {}, bind: () => (k) => k };
+	const registeredMenus = [];
+	let deleteComp = null;
+	const fakeContext = {
+		workspaces: { list: workspacesList },
+		sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+		locale,
+		slots: {
+			inject: (_, eff) => { eff?.(); return () => {}; },
+			register: (spec, comp) => {
+				if (spec.name === sessionMenuSlot && spec.id === "archive-manager.delete-session") deleteComp = comp;
+				return () => {};
+			},
+			entries: () => [{ children: { [sessionMenuSlot]: {} } }],
+		},
+		effect: (fn) => fn(),
+		get: (name) => (name === "contextMenus" ? {
+			register: (def) => { registeredMenus.push(def); return () => {}; },
+		} : undefined),
+	};
+	await bundle.apply(fakeContext);
+	const deleteDef = registeredMenus.find((d) => d.id === "archive-manager.session-delete");
+	assert.ok(deleteDef, "archive-manager.session-delete 必须注册");
+	assert.deepEqual(deleteDef.observe(), [workspacesList, locale], "observe 必须同时包含 workspaces.list 与 locale");
+	assert.deepEqual(deleteDef.resolve({ sessionId: "s1", displayTitle: "S1" }), [], "sessionDelete 为 false 时由宿主接管并隐藏插件删除项");
+
+	capabilities = { sessionDelete: true };
+	assert.deepEqual(deleteDef.resolve({ sessionId: "s1", displayTitle: "S1" }), [], "sessionDelete 为 true 时隐藏插件删除项");
+	assert.equal(deleteComp({ sessionId: "s1", displayTitle: "S1", useMenuOpenState: () => [false, () => {}], t: (k) => k }), null, "sessionDelete 为 true 时 slot 兜底也必须返回 null");
+
+	capabilities = undefined;
+	assert.equal(deleteDef.resolve({ sessionId: "s1", displayTitle: "S1" }).length, 1, "capabilities 缺失时显示插件删除项");
+
+	capabilities = { sessionDelete: "yes" };
+	assert.equal(deleteDef.resolve({ sessionId: "s1", displayTitle: "S1" }).length, 1, "非布尔 sessionDelete 时显示插件删除项");
+
+	// 2. 最小 mock：ctx.workspaces.list 缺失时 observe 不抛错且安全退化为 [ctx.locale]
+	const minimalMenus = [];
+	let minimalDeleteComp = null;
+	await bundle.apply({
+		workspaces: {},
+		sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+		locale,
+		slots: {
+			inject: (_, eff) => { eff?.(); return () => {}; },
+			register: (spec, comp) => {
+				if (spec.name === sessionMenuSlot && spec.id === "archive-manager.delete-session") minimalDeleteComp = comp;
+				return () => {};
+			},
+			entries: () => [{ children: { [sessionMenuSlot]: {} } }],
+		},
+		effect: (fn) => fn(),
+		get: (name) => (name === "contextMenus" ? {
+			register: (def) => { minimalMenus.push(def); return () => {}; },
+		} : undefined),
+	});
+	const minimalDeleteDef = minimalMenus.find((d) => d.id === "archive-manager.session-delete");
+	assert.deepEqual(minimalDeleteDef.observe(), [locale]);
+	assert.equal(minimalDeleteDef.resolve({ sessionId: "s1", displayTitle: "S1" }).length, 1);
+	// 原生菜单已挂载时 slot 项按预期让位返回 null
+	assert.equal(minimalDeleteComp({ sessionId: "s1", displayTitle: "S1", useMenuOpenState: () => [false, () => {}], t: (k) => k }), null);
+
+	// 3. 原生菜单未挂载（shouldSlotYieldToNative() 为 false）时：布尔 sessionDelete 均隐藏，缺失或非布尔则渲染
+	let slotCap = { sessionDelete: true };
+	let slotOnlyComp = null;
+	await bundle.apply({
+		workspaces: { list: { getSnapshot: () => ({ items: [], archivedSessionIds: [], capabilities: slotCap }) } },
+		sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+		locale,
+		slots: {
+			inject: (_, eff) => { eff?.(); return () => {}; },
+			register: (spec, comp) => {
+				if (spec.name === sessionMenuSlot && spec.id === "archive-manager.delete-session") slotOnlyComp = comp;
+				return () => {};
+			},
+			entries: () => [{ children: { [sessionMenuSlot]: {} } }],
+		},
+		effect: (fn) => fn(),
+		get: () => undefined,
+	});
+	assert.equal(slotOnlyComp({ sessionId: "s1", displayTitle: "S1", useMenuOpenState: () => [false, () => {}], t: (k) => k }), null);
+	slotCap = { sessionDelete: false };
+	assert.equal(slotOnlyComp({ sessionId: "s1", displayTitle: "S1", useMenuOpenState: () => [false, () => {}], t: (k) => k }), null);
+	slotCap = { sessionDelete: 1 };
+	assert.notEqual(slotOnlyComp({ sessionId: "s1", displayTitle: "S1", useMenuOpenState: () => [false, () => {}], t: (k) => k }), null);
+	slotCap = undefined;
+	assert.notEqual(slotOnlyComp({ sessionId: "s1", displayTitle: "S1", useMenuOpenState: () => [false, () => {}], t: (k) => k }), null);
+
+	// 4. P3-1：apply 后 ctx.workspaces getter 抛错时，原生菜单 observe/resolve 与 slot 兜底均不崩且正常降级显示
+	let throwWorkspaces = false;
+	const safeWorkspaces = { list: { getSnapshot: () => ({ items: [], archivedSessionIds: [] }) } };
+	let throwMenus = [];
+	const throwingCtx = {
+		get workspaces() {
+			if (throwWorkspaces) throw new Error("workspaces proxy unavailable");
+			return safeWorkspaces;
+		},
+		sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+		locale,
+		slots: {
+			inject: (_, eff) => { eff?.(); return () => {}; },
+			register: () => () => {},
+			entries: () => [],
+		},
+		effect: (fn) => fn(),
+		get: (name) => (name === "contextMenus" ? {
+			register: (def) => { throwMenus.push(def); return () => {}; },
+		} : undefined),
+	};
+	await bundle.apply(throwingCtx);
+	throwWorkspaces = true;
+	try {
+		const throwDeleteDef = throwMenus.find((d) => d.id === "archive-manager.session-delete");
+		assert.ok(throwDeleteDef);
+		assert.deepEqual(throwDeleteDef.observe(), [locale]);
+		assert.equal(throwDeleteDef.resolve({ sessionId: "s1", displayTitle: "S1" }).length, 1);
+	} finally {
+		throwWorkspaces = false;
+	}
+
+	let throwSlotWorkspaces = false;
+	let throwSlotComp = null;
+	const throwingSlotCtx = {
+		get workspaces() {
+			if (throwSlotWorkspaces) throw new Error("workspaces proxy unavailable");
+			return safeWorkspaces;
+		},
+		sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+		locale,
+		slots: {
+			inject: (_, eff) => { eff?.(); return () => {}; },
+			register: (spec, comp) => {
+				if (spec.name === sessionMenuSlot && spec.id === "archive-manager.delete-session") throwSlotComp = comp;
+				return () => {};
+			},
+			entries: () => [{ children: { [sessionMenuSlot]: {} } }],
+		},
+		effect: (fn) => fn(),
+		get: () => undefined,
+	};
+	await bundle.apply(throwingSlotCtx);
+	throwSlotWorkspaces = true;
+	try {
+		assert.notEqual(throwSlotComp({ sessionId: "s1", displayTitle: "S1", useMenuOpenState: () => [false, () => {}], t: (k) => k }), null);
+	} finally {
+		throwSlotWorkspaces = false;
+	}
+});

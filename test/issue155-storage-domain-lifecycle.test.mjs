@@ -129,7 +129,8 @@ async function setupHostEnv(options = {}) {
 		const fiber = ctx.plugin({ name: "archive-manager-host", apply, inject });
 		await fiber;
 		await tick();
-		return fiber;
+		// cordis@4.3.1-alpha.3 起 Fiber 带 then()，async 函数直接 return fiber 会被 Promise 解包为 undefined。
+		return { dispose: () => fiber.dispose() };
 	};
 
 	return {

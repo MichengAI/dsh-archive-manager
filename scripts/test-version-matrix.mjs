@@ -8,7 +8,7 @@ import { cordisTestDependencies, hasSessionDataSplit, hostTestOverrides } from "
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-// 支持范围里程碑宿主：0.2.2 下界 / 末版、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3、0.3.0-rc.4、0.3.0-rc.5、0.4.0-alpha.1、0.4.0-alpha.2、0.4.0-rc.1 与 0.4.0-rc.2。
+// 支持范围里程碑宿主：0.2.2 下界 / 末版、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3、0.3.0-rc.4、0.3.0-rc.5、0.4.0-alpha.1、0.4.0-alpha.2、0.4.0-rc.1、0.4.0-rc.2、0.4.1-alpha.1 与 0.4.1-alpha.2。
 const profiles = [
 	{ version: "0.2.2-rc.1", cordis: "4.1.0", latest: true },
 	{ version: "0.2.2-rc.5", cordis: "4.1.0", latest: true },
@@ -21,6 +21,8 @@ const profiles = [
 	{ version: "0.4.0-alpha.2", cordis: "4.2.2-alpha.4", latest: true },
 	{ version: "0.4.0-rc.1", cordis: "4.3.0", latest: true },
 	{ version: "0.4.0-rc.2", cordis: "4.3.0", latest: true },
+	{ version: "0.4.1-alpha.1", cordis: "4.3.1-alpha.1", latest: true },
+	{ version: "0.4.1-alpha.2", cordis: "4.3.1-alpha.3", latest: true },
 ];
 const npm = process.platform === "win32" ? process.execPath : "npm";
 const npmPrefix = process.platform === "win32" ? [join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")] : [];

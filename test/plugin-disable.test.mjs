@@ -164,20 +164,22 @@ test("停用安装入口后，官方工作区实例仍能创建目录", async ()
 		const officialTable = cache.table;
 		const created = await registry.create(project);
 		assert.equal(typeof created.id, "string");
-		// 0.4.0-alpha.2 起宿主自带原型 deleteSession；验证安装覆盖且停用完整还原。
+		// 0.4.0-alpha.2 起宿主自带原型 deleteSession；overlay 不得覆盖宿主方法，停用后插件方法应完整清理。
 		const originalDeleteSession = registry.deleteSession;
 		const hadOwnDeleteSession = Object.hasOwn(registry, "deleteSession");
 
 		assert.deepEqual(inject, ["workspaceRegistry", "sessionPersistence", "typert"]);
 		const uninstall = await apply(ctx);
-		assert.equal(typeof registry.deleteSession, "function");
-		assert.notEqual(registry.deleteSession, originalDeleteSession);
+		assert.equal(registry.deleteSession, originalDeleteSession);
+		assert.equal(Object.hasOwn(registry, "deleteSession"), hadOwnDeleteSession);
+		assert.equal(typeof registry.deleteManagedSession, "function");
 		assert.equal(cache.table, officialTable);
 		assert.equal((await registry.create(project)).id, created.id);
 
 		await uninstall();
 		assert.equal(registry.deleteSession, originalDeleteSession);
 		assert.equal(Object.hasOwn(registry, "deleteSession"), hadOwnDeleteSession);
+		assert.equal(registry.deleteManagedSession, undefined);
 		assert.equal(cache.table, officialTable);
 		assert.equal((await registry.create(project)).id, created.id);
 		assert.equal(opened.some(name => name.startsWith("session_projcache_archive_manager")), false);

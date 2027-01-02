@@ -83,7 +83,7 @@ test("恢复和删除后刷新会话投影，使侧栏与宿主状态重新一�
 	assert.match(client, /restored archived sessions but session list refresh failed/);
 	assert.match(client, /await unarchiveOne\(sessionId\);[\s\S]*await refreshSessionList\(\);/);
 	assert.match(client, /unarchiveSessionsViaOfficial\(ctx\.workspaces, sessionIds, refreshSessionList, unarchiveOne\)/);
-	assert.match(client, /await registry\.deleteSession\(sessionId\);[\s\S]*void refreshSessionList\(\);/);
+	assert.match(client, /await registry\.deleteManagedSession\(sessionId\);[\s\S]*void refreshSessionList\(\);/);
 	assert.match(client, /await registry\.deleteArchivedSessions\(target\);[\s\S]*void refreshSessionList\(\)/);
 });
 

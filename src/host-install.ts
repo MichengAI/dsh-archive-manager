@@ -1,5 +1,5 @@
 import type { Context } from "@deepseek-ai/cordis";
-import { bindArchiveManagerRemote, createWorkspaceDomainController, installArchiveWorkspace } from "./workspace.js";
+import { bindArchiveManagerRemote, cleanSessionSpill, createWorkspaceDomainController, installArchiveWorkspace } from "./workspace.js";
 import { installSessionLifecycle } from "./session-lifecycle.js";
 import { ArchiveService } from "./archive-service.js";
 import { installArchiveTools } from "./archive-tools.js";
@@ -31,6 +31,7 @@ async function apply(ctx: Context, options?: HostInstallOptions) {
 	const uninstallWorkspace = installArchiveWorkspace(registry, { domainController });
 	let alive = true;
 	let unbindRemote = () => {};
+	let stopDeletedSpillCleanup: (() => void) | undefined;
 	let uninstallLifecycle = () => {};
 	let stopAgentsFiber: (() => void) | undefined;
 	let stopServiceFiber: (() => void) | undefined;
@@ -164,32 +165,37 @@ async function apply(ctx: Context, options?: HostInstallOptions) {
 		alive = false;
 		let workspaceClosing: Promise<void> = Promise.resolve();
 		try {
-			unbindRemote();
+			stopDeletedSpillCleanup?.();
+			stopDeletedSpillCleanup = undefined;
 		} finally {
 			try {
-				unsubscribeArchiveTools?.();
+				unbindRemote();
 			} finally {
 				try {
-					unmountTools();
+					unsubscribeArchiveTools?.();
 				} finally {
 					try {
-						stopAgentsFiber?.();
+						unmountTools();
 					} finally {
 						try {
-							stopServiceFiber?.();
+							stopAgentsFiber?.();
 						} finally {
 							try {
-								runUninstallLifecycle();
+								stopServiceFiber?.();
 							} finally {
-								// 先同步卸下 overlay、恢复宿主方法并把关闭排空挂入屏障，
-								// 避免异步排空期间立即重挂时被旧 overlay 挡住或反被旧卸载摘掉。
-								workspaceClosing = uninstallWorkspace();
+								try {
+									runUninstallLifecycle();
+								} finally {
+									// 先同步卸下 overlay、恢复宿主方法并把关闭排空挂入屏障，
+									// 避免异步排空期间立即重挂时被旧 overlay 挡住或反被旧卸载摘掉。
+									workspaceClosing = uninstallWorkspace();
+								}
 							}
-						}
-						try {
-							await disposeArchiveService();
-						} finally {
-							await workspaceClosing;
+							try {
+								await disposeArchiveService();
+							} finally {
+								await workspaceClosing;
+							}
 						}
 					}
 				}
@@ -197,6 +203,28 @@ async function apply(ctx: Context, options?: HostInstallOptions) {
 		}
 	};
 	try {
+		if (typeof ctx.on === "function") {
+			const unsub = (ctx.on as (event: string, listener: (payload: unknown) => unknown) => unknown)(
+				"workspace/session-deleted",
+				(payload: unknown) => {
+					const sessionIds = (payload as { sessionIds?: unknown } | null | undefined)?.sessionIds;
+					if (!Array.isArray(sessionIds)) return;
+					// dsh-spill-local@0.4.1-alpha.2 未监听 workspace/session-deleted；
+					// 在此统一清理原生删除、插件 RPC 与部分失败已消失成员的 spill 目录。
+					return (async () => {
+						for (const id of sessionIds) {
+							if (typeof id !== "string" || id.length === 0) continue;
+							await cleanSessionSpill(ctx, id);
+						}
+					})();
+				},
+			);
+			if (typeof unsub === "function") {
+				stopDeletedSpillCleanup = () => {
+					try { unsub(); } catch {}
+				};
+			}
+		}
 		unbindRemote = bindArchiveManagerRemote(ctx);
 	} catch (error) {
 		await dispose();

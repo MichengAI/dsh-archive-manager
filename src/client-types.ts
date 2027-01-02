@@ -31,7 +31,7 @@ export interface ClientSession extends SessionSummary {
 }
 export interface ClientList { ids: string[]; byId: Record<string, ClientSession>; current?: string; phase: string; state?: "idle" | "loading" | "error"; error?: unknown }
 export interface ClientWorkspace { workspaceId: string; title: string; path: string; cwd?: string; sessionIds: string[]; createdAt: string; updatedAt?: string }
-export interface WorkspaceSnapshot { items: ClientWorkspace[]; archivedSessionIds: string[]; phase: string }
+export interface WorkspaceSnapshot { items: ClientWorkspace[]; archivedSessionIds: string[]; phase: string; deletingSessionIds?: readonly string[]; capabilities?: { readonly sessionDelete?: boolean } }
 export interface Observable<T> { getSnapshot(): T; subscribe(listener: () => void): () => void }
 export interface UiFacts { pending: Map<string, { kind: string }>; completed: Set<string> }
 export type PendingHook = <T>(selector: (value: Map<string, { kind: string }>) => T) => T;

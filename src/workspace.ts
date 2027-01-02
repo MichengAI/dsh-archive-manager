@@ -6,7 +6,7 @@ import type { CacheDiagnosis, CacheRebuildResult } from "./cache-rebuild-contrac
 import { symbols } from "@deepseek-ai/cordis";
 import type { Domain, DomainGlobalSpec, DomainSpec } from "@deepseek-ai/dsh-storage-domain";
 import type { TypertContribution } from "@deepseek-ai/dsh-typert-registry";
-import type { Header, HostContext, PersistenceCompat, SessionDataCompat, WorkspaceConstructor } from "./host-compat.js";
+import type { Header, HostContext, PersistenceCompat, SessionDataCompat, WorkspaceCompat, WorkspaceConstructor } from "./host-compat.js";
 import { record, errorMessage, errorCode, resolveWorkspaceMainDirectory } from "./contracts.js";
 import type { Schema } from "./contracts.js";
 import type { TypertGatewayBinding } from "@deepseek-ai/dsh-typert-protocol";
@@ -62,6 +62,25 @@ function rawRegistryObject<T extends object>(value: T): T {
 /** 判断会话是否属于依附母会话的衍生会话（子代理或官方 Side Chat 侧边对话）。 */
 function isDependentOrigin(origin: unknown): boolean {
 	return origin === "subagent" || origin === "side";
+}
+
+/** 尽力而为的 spill 清理：移除指定会话作用域的 spill 目录，不依赖 Registry this。 */
+export async function cleanSessionSpill(ctx: unknown, sessionId: string): Promise<void> {
+	if (typeof sessionId !== "string" || sessionId.length === 0) return;
+	try {
+		const get = (ctx as { get?: (name: string) => unknown } | null | undefined)?.get;
+		const spill = typeof get === "function" ? (get.call(ctx, "spillStore") as { root?: unknown } | undefined) : undefined;
+		if (spill === void 0 || typeof spill.root !== "string" || spill.root.length === 0) return;
+		await rm(sessionDir(spill.root, sessionId), {
+			recursive: true,
+			force: true,
+		});
+	} catch (error) {
+		warnSafely(
+			[ctx],
+			`archive-manager: spill cleanup for deleted session "${sessionId}" failed: ${String(error)}`,
+		);
+	}
 }
 
 function createDomainClosedError(name: string): Error & { code: "closed" } {
@@ -468,7 +487,10 @@ function runWithFavoriteDomain<T>(
 /**
  * dsh-archive-manager 宿主侧归档会话管理。
  *
- * `deleteSession(sessionId)` 的顺序即语义：校验已知会话；实时会话先
+ * `deleteManagedSession(sessionId)` 避免与宿主 `workspaceRegistry.deleteSession`
+ * （返回 `readonly SessionId[]`）冲突。具备完整新版删除契约的宿主（`canDeleteSessions`
+ * + `persistence.capabilities` / `reserveDeletion`）走宿主委托并补做 `cleanSpill`；
+ * 其余宿主回退到 `deleteSessionCore`：校验已知会话；实时会话先
  * flush 再 detach；清理投影缓存、归档标记和工作区记账；级联删除 SUBAGENT
  * 与 SIDE（官方 Side Chat）子会话并清理 spill；最后删除转录目录。普通 fork
  * 与 rewind 分支虽有 `parentSession`，但属于独立用户会话，不参与级联。
@@ -604,7 +626,7 @@ function isImSessionId(sessionId: string): boolean {
 /** 经 typert Gateway 暴露的方法。子类与 overlay 共用一份，避免把内部方法（如目录删除和索引清理）也变成 RPC 端点。 */
 const ARCHIVE_REMOTE_METHODS = [
 	"unarchiveSession",
-	"deleteSession",
+	"deleteManagedSession",
 	"deleteArchivedSessions",
 	"archivedSessionMetadata",
 	"favoriteSessions",
@@ -786,7 +808,7 @@ const sessionMoveResultSchema = {
 };
 /**
  * Host 严格描述符。网关优先读 typert.local，避免 SRC 扫描缓存
- * 或协议包双份导致 /api/workspaceRegistry/deleteSession 在生产环境 404。
+ * 或协议包双份导致 /api/workspaceRegistry/deleteManagedSession 在生产环境 404。
  */
 const ARCHIVE_MANAGER_INVOCATIONS = [
 	...cacheRebuildInvocations(),
@@ -816,10 +838,10 @@ const ARCHIVE_MANAGER_INVOCATIONS = [
 		},
 	},
 	{
-		id: "@michengai/dsh-archive-manager#workspaceRegistry/deleteSession",
+		id: "@michengai/dsh-archive-manager#workspaceRegistry/deleteManagedSession",
 		service: "workspaceRegistry",
 		namespace: "workspaceRegistry",
-		method: "deleteSession",
+		method: "deleteManagedSession",
 		invocation: { kind: "direct" },
 		parameters: [
 			{
@@ -1605,11 +1627,80 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	}
 	/**
 	 * 永久删除一个会话及其全部痕迹（转录目录、工作区记账、归档标记、
-	 * 投影缓存行）。
+	 * 投影缓存行）。方法名与宿主 `workspaceRegistry.deleteSession` 解耦，
+	 * 避免覆盖宿主返回值契约（`readonly SessionId[]`）。
 	 * @param sessionId - 要删除的会话。
 	 * @returns 持久化完成后的 `{ deleted: true }`。未知会话清掉残留痕迹后同样返回成功，不抛错。
 	 */
-	async deleteSession(sessionId: string) {
+	async deleteManagedSession(sessionId: string) {
+		const hostDeleteSession = resolveHostDeleteSession(this);
+		if (hostDeleteSession !== undefined) {
+			// 宿主 deleteSession() 内部会调用 enqueueOperation(() => forgetDeletedSessions(...))，
+			// 因此委托调用必须位于 this.enqueueOperation() 之外，否则必定死锁。
+			if (!(await this.sessionKnown(sessionId))) {
+				await this.enqueueOperation(() => this.cleanupUnknownArchivedSession(sessionId));
+				return { deleted: true };
+			}
+			let deletedIds: unknown;
+			try {
+				deletedIds = await hostDeleteSession.call(rawRegistryObject(this), sessionId);
+			} catch (error) {
+				if (isWorkspaceUnknownSessionError(error)) {
+					await this.enqueueOperation(() => this.cleanupUnknownArchivedSession(sessionId));
+					return { deleted: true };
+				}
+				throw error;
+			}
+			// dsh-spill-local@0.4.1-alpha.2 未监听 workspace/session-deleted，委托删除后补做 best-effort spill 清理；
+			// dsh-session-projection-cache@0.4.1-alpha.2 虽监听该事件，但宿主 announceDeletion 不等待并行监听结算，
+			// 因此这里也需 await 删除投影缓存行，确保 deleteManagedSession 返回前缓存已完成串行化清理（防止并发 rebuild 读到旧行，见 Issue #88）。
+			// 不要自行 emit("api-session/removed")，宿主 api-session-controller 已监听 workspace/session-deleted 代发。
+			let projCache: ReturnType<typeof this.ctx.get<"sessionProjectionCache">> | undefined;
+			try {
+				projCache = this.ctx.get("sessionProjectionCache");
+			} catch (error) {
+				warnSafely(
+					[this.ctx],
+					`archive-manager: failed to access projection cache after deleting "${sessionId}": ${String(error)}`,
+				);
+			}
+			const cleanupIds: string[] = [];
+			if (Array.isArray(deletedIds)) {
+				for (const id of deletedIds) {
+					if (typeof id === "string" && id.length > 0) cleanupIds.push(id);
+				}
+			} else {
+				warnSafely(
+					[this.ctx],
+					`archive-manager: host deleteSession for "${sessionId}" returned a non-array result; cleaning requested session spill as fallback`,
+				);
+				cleanupIds.push(sessionId);
+			}
+			for (const id of cleanupIds) {
+				await this.cleanSpill(id);
+				if (projCache !== void 0) {
+					try {
+						await projCache.requireTable().delete(id);
+					} catch (error) {
+						warnSafely(
+							[this.ctx],
+							`archive-manager: projection cache cleanup for deleted session "${id}" failed: ${String(error)}`,
+						);
+					}
+				}
+			}
+			return { deleted: true };
+		}
+		const persistence = this.ctx.get("sessionPersistence");
+		if (typeof persistence?.capabilities === "function" && persistence.capabilities()?.delete === false) {
+			if (!(await this.sessionKnown(sessionId))) {
+				await this.enqueueOperation(() => this.cleanupUnknownArchivedSession(sessionId));
+				return { deleted: true };
+			}
+			const error = new Error(`cannot delete session '${sessionId}': the session persistence backend does not support deletion`);
+			error.name = "WorkspaceSessionDeleteUnsupportedError";
+			throw error;
+		}
 		return this.enqueueOperation(async () => {
 			await this.deleteSessionCore(sessionId);
 			return { deleted: true };
@@ -1855,18 +1946,7 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 	}
 	/** 尽力而为的 spill 清理：移除该会话作用域的 spill 目录。 */
 	async cleanSpill(sessionId: string) {
-		try {
-			const spill = this.ctx.get("spillStore");
-			if (spill === void 0 || typeof spill.root !== "string") return;
-			await rm(sessionDir(spill.root, sessionId), {
-				recursive: true,
-				force: true,
-			});
-		} catch (error) {
-			this.ctx.logger.warn(
-				`archive-manager: spill cleanup for deleted session "${sessionId}" failed: ${String(error)}`,
-			);
-		}
+		await cleanSessionSpill(this.ctx, sessionId);
 	}
 
 	/**
@@ -2492,8 +2572,46 @@ var ArchiveWorkspaceRegistry = class extends (WorkspaceRegistry as unknown as Re
 };
 //#endregion
 const workspaceOverlay = Symbol.for("dsh-archive-manager.workspace-overlay");
+const hostDeleteSessions = new WeakMap<object, (this: object, sessionId: string) => Promise<readonly string[]>>();
 interface WorkspaceOverlayHost {
 	[workspaceOverlay]?: boolean;
+}
+/** 检查原型链上是否存在 canDeleteSessions getter 或 boolean 属性（避免探测阶段触发 capabilities() 抛错）。 */
+function hasCanDeleteSessionsMember(target: object): boolean {
+	let current: object | null = target;
+	while (current !== null) {
+		const descriptor = Object.getOwnPropertyDescriptor(current, "canDeleteSessions");
+		if (descriptor !== undefined) {
+			return typeof descriptor.get === "function" || typeof descriptor.value === "boolean";
+		}
+		current = Object.getPrototypeOf(current) as object | null;
+	}
+	return false;
+}
+/**
+ * 仅在宿主完整满足新版删除契约时委托给宿主原始 `deleteSession`：
+ * - 0.4.1-alpha.2 起 dsh-workspace 提供 `canDeleteSessions`，且同步的
+ *   dsh-session-projection-cache / dsh-api-session-controller 均已监听 `workspace/session-deleted`；
+ * - 0.4.0-rc.2 / 0.4.1-alpha.1 虽有 `deleteSession`，但缺 `canDeleteSessions`，
+ *   且实测 0.4.0-rc.2 的 `dsh-session-projection-cache` 未监听 `workspace/session-deleted`，
+ *   因此继续走插件 `deleteSessionCore` 回退路径避免缓存行泄漏。
+ */
+function resolveHostDeleteSession(registry: WorkspaceCompat): ((this: object, sessionId: string) => Promise<readonly string[]>) | undefined {
+	const raw = rawRegistryObject(registry) as object;
+	if (!hasCanDeleteSessionsMember(raw)) return undefined;
+	const persistence = registry.ctx?.get?.("sessionPersistence");
+	if (typeof persistence?.capabilities !== "function" || typeof persistence?.reserveDeletion !== "function") {
+		return undefined;
+	}
+	const saved = hostDeleteSessions.get(raw);
+	if (typeof saved === "function") return saved;
+	const ownOrProto = Reflect.get(raw, "deleteSession");
+	return typeof ownOrProto === "function"
+		? (ownOrProto as (this: object, sessionId: string) => Promise<readonly string[]>)
+		: undefined;
+}
+function isWorkspaceUnknownSessionError(error: unknown): boolean {
+	return error instanceof Error && error.name === "WorkspaceUnknownSessionError";
 }
 /**
  * 官方实例自己没有 typertRemote 绑定时补一个：api-gateway 派发 `workspaceRegistry/*`
@@ -2554,6 +2672,9 @@ export function installArchiveWorkspace(registry: object, options?: InstallArchi
 	const rawTarget = raw as Record<string, unknown>;
 	const beforeWsPromise = Object.getOwnPropertyDescriptor(rawTarget, "archivedWorkspacesDomainPromise");
 	const beforeFavPromise = Object.getOwnPropertyDescriptor(rawTarget, "favoriteDomainPromise");
+	if (typeof rawTarget.deleteSession === "function") {
+		hostDeleteSessions.set(raw, rawTarget.deleteSession as (this: object, sessionId: string) => Promise<readonly string[]>);
+	}
 	const restoreRemote = bindOverlayRemote(registry);
 	const originalUnarchive = target.unarchiveSession as (this: object, id: string) => Promise<unknown>;
 	const unarchiveDescriptor = Object.getOwnPropertyDescriptor(target, "unarchiveSession");
@@ -2563,7 +2684,8 @@ export function installArchiveWorkspace(registry: object, options?: InstallArchi
 	const restoredMethods: { name: string; hadOwn: boolean; previous: unknown }[] = [];
 	const copiedMethods: string[] = [];
 	for (const name of Object.getOwnPropertyNames(ArchiveWorkspaceRegistry.prototype)) {
-		if (name === "constructor") continue;
+		// 显式跳过宿主 deleteSession（返回 readonly SessionId[]），避免覆盖宿主实例方法或向原型挂插件 Remote 标记。
+		if (name === "constructor" || name === "deleteSession") continue;
 		const method = Reflect.get(ArchiveWorkspaceRegistry.prototype, name);
 		if (typeof method !== "function") continue;
 		restoredMethods.push({ name, hadOwn: Object.hasOwn(target, name), previous: target[name] });
@@ -2604,6 +2726,7 @@ export function installArchiveWorkspace(registry: object, options?: InstallArchi
 		if (target[workspaceOverlay] !== true) return Promise.resolve();
 		restoreMarkers();
 		restoreRemote();
+		hostDeleteSessions.delete(raw);
 		for (const item of restoredMethods.reverse()) {
 			if (item.name === "unarchiveSession" && unarchiveDescriptor !== undefined) Object.defineProperty(target, item.name, unarchiveDescriptor);
 			else if (item.name === "create" && createDescriptor !== undefined) Object.defineProperty(target, item.name, createDescriptor);

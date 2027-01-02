@@ -17,7 +17,7 @@ export type RegistryCalls = {
 };
 export type Registry = { [K in keyof RegistryCalls]: (...args: Parameters<RegistryCalls[K]>) => Promise<RemoteResult<Awaited<ReturnType<RegistryCalls[K]>>>> } & {
   unarchiveSession(id: string): Promise<RemoteResult<ArchiveState>>;
-  deleteSession(id: string): Promise<RemoteResult<unknown>>;
+  deleteManagedSession(id: string): Promise<RemoteResult<unknown>>;
   deleteArchivedSessions(target: Parameters<ArchiveProps["deleteArchivedSessions"]>[0]): Promise<RemoteResult<Awaited<ReturnType<ArchiveProps["deleteArchivedSessions"]>>>>;
   archivedSessionMetadata(): Promise<RemoteResult<Awaited<ReturnType<ArchiveProps["archivedSessionMetadata"]>>>>;
   diagnoseOrphanSubagents(): Promise<RemoteResult<{ count: number; items: { sessionId: string; parentSessionId: string; createdAt: number; sizeBytes: number }[]; totalSizeBytes: number }>>;

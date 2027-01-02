@@ -100,13 +100,13 @@ for (const point of ['before-read', 'during-read', 'during-save', 'after-timeout
     const entered = deferred(), release = deferred();
     let repairing, deleting;
     if (point === 'before-read') {
-      await f.registry.deleteSession(header.id);
+      await f.registry.deleteManagedSession(header.id);
       repairing = f.registry.rebuildSessionCaches({ items: diagnosis.items });
     } else if (point === 'during-read') {
       const open = f.persistence.open.bind(f.persistence);
       f.persistence.open = async (...args) => { const reader = await open(...args); const read = reader.read.bind(reader); reader.read = async (...values) => { entered.resolve(); await release.promise; return read(...values); }; return reader; };
       repairing = f.registry.rebuildSessionCaches({ items: diagnosis.items });
-      await entered.promise; deleting = f.registry.deleteSession(header.id); release.resolve();
+      await entered.promise; deleting = f.registry.deleteManagedSession(header.id); release.resolve();
     } else {
       // Gate the real backend operation, NOT KvTable: the official DomainImpl must serialize deletion behind it.
       const domain = f.domains.get(projectionCacheDomainSpec.name);
@@ -118,7 +118,7 @@ for (const point of ['before-read', 'during-read', 'during-save', 'after-timeout
       if (point === 'after-timeout') {
         const result = await repairing; assert.equal(result.failures.length, 1); assert.equal(result.rebuiltSessionIds.length, 0);
       }
-      let deleted = false; deleting = f.registry.deleteSession(header.id).then(value => { deleted = true; return value; });
+      let deleted = false; deleting = f.registry.deleteManagedSession(header.id).then(value => { deleted = true; return value; });
       await new Promise(r => setTimeout(r, 5)); assert.equal(deleted, false);
       release.resolve();
     }

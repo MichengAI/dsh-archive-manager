@@ -693,7 +693,7 @@ test("deleteSession cleans unknown sessions without throwing", async () => {
 		workspaces: { [A]: workspace("D:\\proj-a", [s1]) },
 	});
 	const registry = await mountWorkspaceRegistry(env);
-	assert.deepEqual(await registry.deleteSession(sUnknown), { deleted: true });
+	assert.deepEqual(await registry.deleteManagedSession(sUnknown), { deleted: true });
 });
 
 test("deleteSession removes transcript, archive marker, accounts, and cache row (stray + accounted)", async () => {
@@ -706,7 +706,7 @@ test("deleteSession removes transcript, archive marker, accounts, and cache row 
 	const removed = [];
 	env.ctx.on("api-session/removed", (id) => removed.push(id));
 	// stray session s4: not accounted anywhere
-	await registry.deleteSession(s4);
+	await registry.deleteManagedSession(s4);
 	assert.equal(
 		existsSync(env.located.get(s4)),
 		false,
@@ -720,7 +720,7 @@ test("deleteSession removes transcript, archive marker, accounts, and cache row 
 	assert.deepEqual(env.sessions.announced, []);
 	assert.deepEqual(env.sessions.detached, []);
 	// accounted + archived session s2
-	await registry.deleteSession(s2);
+	await registry.deleteManagedSession(s2);
 	assert.deepEqual(env.cacheCalls.deleted, [s4, s2]);
 	assert.deepEqual(env.global.archivedSessionIds, []);
 	const wsA = registry.get(A);
@@ -773,7 +773,7 @@ for (const filename of [
 		writeFileSync(join(directory, "session.v3.jsonl"), "older generation");
 		const registry = await mountWorkspaceRegistry(env);
 
-		await registry.deleteSession(s1);
+		await registry.deleteManagedSession(s1);
 
 		assert.equal(
 			existsSync(directory),
@@ -798,7 +798,7 @@ test("deleteSession removes the directory when header read throws the synthetic 
 		throw new Error("SessionFormatError: format v4 tool/result at seq 1313 requires toolCallId matching its tool source");
 	};
 
-	assert.deepEqual(await registry.deleteSession(s1), { deleted: true });
+	assert.deepEqual(await registry.deleteManagedSession(s1), { deleted: true });
 	assert.equal(existsSync(directory), false, "已缓存头部必须足够定位并删除");
 	assert.deepEqual(env.global.archivedSessionIds, []);
 });
@@ -813,8 +813,8 @@ test("deleteSession reports transcript corruption without telling the user to de
 		throw new Error("SessionFormatError: format v4 tool/result at seq 1313 requires toolCallId matching its tool source");
 	};
 
-	await assert.rejects(() => registry.deleteSession(s1), /requires toolCallId matching its tool source/);
-	await assert.rejects(() => registry.deleteSession(s1), (error) => {
+	await assert.rejects(() => registry.deleteManagedSession(s1), /requires toolCallId matching its tool source/);
+	await assert.rejects(() => registry.deleteManagedSession(s1), (error) => {
 		assert.doesNotMatch(error.message, /可以永久删除|删除未完成|没有权限/);
 		return true;
 	});
@@ -837,7 +837,7 @@ test("deleteSession still removes a present directory when stat cannot certify a
 		throw corrupt;
 	};
 
-	assert.deepEqual(await registry.deleteSession(s1), { deleted: true });
+	assert.deepEqual(await registry.deleteManagedSession(s1), { deleted: true });
 	assert.equal(existsSync(directory), false);
 	assert.deepEqual(env.global.archivedSessionIds, []);
 });
@@ -852,7 +852,7 @@ test("deleteSession keeps bookkeeping when post-removal stat throws and the targ
 		throw new Error("SessionFormatError: format v4 tool/result at seq 1313 requires toolCallId matching its tool source");
 	};
 
-	await assert.rejects(() => registry.deleteSession(s1), /cannot verify|cannot delete/);
+	await assert.rejects(() => registry.deleteManagedSession(s1), /cannot verify|cannot delete/);
 	const batch = await registry.deleteArchivedSessions({ scope: "sessions", sessionIds: [s1] });
 	assert.equal(batch.failures.length, 1);
 	assert.doesNotMatch(batch.failures[0].message, /可以永久删除/);
@@ -1077,7 +1077,7 @@ test("新版快照列表中的冷子会话仍被级联删除，fork 保留", asy
 		);
 		removed.push(id);
 	});
-	await registry.deleteSession(s1);
+	await registry.deleteManagedSession(s1);
 	assert.equal(existsSync(env.located.get(s2)), false);
 	assert.equal(existsSync(env.located.get(s3)), true);
 	assert.deepEqual(removed, [s2, s1]);
@@ -1086,7 +1086,7 @@ test("新版快照列表中的冷子会话仍被级联删除，fork 保留", asy
 test("新版快照列表允许已删除 id 的新冷生命周期复用", async () => {
 	const env = buildRoot({ headers: [header(s1)], archived: [s1] });
 	const registry = await mountWorkspaceRegistry(env);
-	await registry.deleteSession(s1);
+	await registry.deleteManagedSession(s1);
 	env.persistence.headers[0] = {
 		...env.persistence.headers[0],
 		createdAt: 1800000000000,
@@ -1106,7 +1106,7 @@ test("持久化仍能观察到会话时不得提交删除记账或完成通知",
 	const removed = [];
 	env.ctx.on("api-session/removed", (id) => removed.push(id));
 	await assert.rejects(
-		registry.deleteSession(s1),
+		registry.deleteManagedSession(s1),
 		/still present in persistence/,
 	);
 	assert.deepEqual(env.global.archivedSessionIds, [s1]);
@@ -1124,8 +1124,8 @@ test("batch delete failure keeps the host detail instead of a Chinese diagnosis"
 	const batch = await registry.deleteArchivedSessions({ scope: "sessions", sessionIds: [s1] });
 	assert.match(batch.failures[0].message, /EPERM: operation not permitted/);
 	assert.doesNotMatch(batch.failures[0].message, /没有权限|检查目录访问权限/);
-	await assert.rejects(() => registry.deleteSession(s1), /EPERM: operation not permitted/);
-	await assert.rejects(() => registry.deleteSession(s1), (error) => {
+	await assert.rejects(() => registry.deleteManagedSession(s1), /EPERM: operation not permitted/);
+	await assert.rejects(() => registry.deleteManagedSession(s1), (error) => {
 		assert.doesNotMatch(error.message, /没有权限|检查目录访问权限/);
 		return true;
 	});
@@ -1138,7 +1138,7 @@ test("stat text that mentions still present does not override a confirmed remova
 	env.persistence.stat = async () => {
 		throw new Error("session is still present in persistence after artifact removal");
 	};
-	assert.deepEqual(await registry.deleteSession(s1), { deleted: true });
+	assert.deepEqual(await registry.deleteManagedSession(s1), { deleted: true });
 	assert.equal(existsSync(directory), false);
 	assert.deepEqual(env.global.archivedSessionIds, []);
 });
@@ -1179,7 +1179,7 @@ test("deleteSession uses the initialized JSONL root after cwd changes", async ()
 		env.persistence.root = resolve(env.persistence.config.root);
 		const registry = await mountWorkspaceRegistry(env);
 		process.chdir(initialCwd);
-		await registry.deleteSession(s1);
+		await registry.deleteManagedSession(s1);
 		assert.equal(
 			existsSync(directory),
 			false,
@@ -1203,7 +1203,7 @@ for (const [id, segment] of [
 		env.persistence.headers[0].id = id;
 		const directory = installJsonlLayout(env, id, { segment });
 		const registry = await mountWorkspaceRegistry(env);
-		await registry.deleteSession(id);
+		await registry.deleteManagedSession(id);
 		assert.equal(existsSync(directory), false);
 		assert.equal(existsSync(dirname(directory)), true);
 	});
@@ -1220,7 +1220,7 @@ for (const [cwd, project] of [
 		env.persistence.headers[0].cwd = cwd;
 		const directory = installJsonlLayout(env, s1, { project });
 		const registry = await mountWorkspaceRegistry(env);
-		await registry.deleteSession(s1);
+		await registry.deleteManagedSession(s1);
 		assert.equal(existsSync(directory), false);
 		assert.equal(existsSync(dirname(directory)), true);
 	});
@@ -1265,7 +1265,7 @@ for (const scenario of [
 		const retained = join(directory, "keep.txt");
 		writeFileSync(retained, "not proven to belong to this session");
 		const registry = await mountWorkspaceRegistry(env);
-		await registry.deleteSession(s1);
+		await registry.deleteManagedSession(s1);
 		assert.equal(existsSync(env.located.get(s1)), false);
 		assert.equal(existsSync(retained), true);
 		assert.equal(existsSync(directory), true);
@@ -1318,7 +1318,7 @@ test("deleteSession does not follow links inside an owned JSONL directory", asyn
 		process.platform === "win32" ? "junction" : "dir",
 	);
 	const registry = await mountWorkspaceRegistry(env);
-	await registry.deleteSession(s1);
+	await registry.deleteManagedSession(s1);
 	assert.equal(existsSync(directory), false);
 	assert.equal(existsSync(retained), true);
 });
@@ -1373,10 +1373,10 @@ test("deleteSession retries bookkeeping after the official JSONL directory is go
 	const directory = installJsonlLayout(env, s1);
 	const registry = await mountWorkspaceRegistry(env);
 	env.domain.globalSetError = new Error("state write failed");
-	await assert.rejects(() => registry.deleteSession(s1), /state write failed/);
+	await assert.rejects(() => registry.deleteManagedSession(s1), /state write failed/);
 	assert.equal(existsSync(directory), false);
 	env.domain.globalSetError = null;
-	await registry.deleteSession(s1);
+	await registry.deleteManagedSession(s1);
 	assert.deepEqual(env.global.archivedSessionIds, []);
 });
 
@@ -1399,7 +1399,7 @@ for (const level of ["project", "session"]) {
 		);
 		const registry = await mountWorkspaceRegistry(env);
 
-		await assert.rejects(() => registry.deleteSession(s1), /symbolic link/);
+		await assert.rejects(() => registry.deleteManagedSession(s1), /symbolic link/);
 
 		assert.equal(
 			existsSync(retainedLog),
@@ -1430,7 +1430,7 @@ test("deleteSession deletes only the backend-owned transcript artifact", async (
 	env.located.set(s2, secondArtifact);
 	const registry = await mountWorkspaceRegistry(env);
 
-	await registry.deleteSession(s1);
+	await registry.deleteManagedSession(s1);
 
 	assert.equal(existsSync(firstArtifact), false, "目标会话工件必须被删除");
 	assert.equal(
@@ -1626,7 +1626,7 @@ test("deleteSession keeps retryable state when archive bookkeeping fails after p
 	});
 	const registry = await mountWorkspaceRegistry(env);
 	env.domain.globalSetError = new Error("state write failed");
-	await assert.rejects(() => registry.deleteSession(s2), /state write failed/);
+	await assert.rejects(() => registry.deleteManagedSession(s2), /state write failed/);
 	assert.equal(
 		existsSync(env.located.get(s2)),
 		false,
@@ -1643,7 +1643,7 @@ test("deleteSession keeps retryable state when archive bookkeeping fails after p
 		"失败记账必须保留工作区引用供重试",
 	);
 	env.domain.globalSetError = null;
-	await registry.deleteSession(s2);
+	await registry.deleteManagedSession(s2);
 	assert.deepEqual(env.global.archivedSessionIds, []);
 	assert.deepEqual(env.table.get(A).sessionIds, [s1]);
 });
@@ -1664,7 +1664,7 @@ test("deleteSession retains the transcript after a physical failure and succeeds
 	syncBuiltinESMExports();
 	try {
 		await assert.rejects(
-			() => registry.deleteSession(s2),
+			() => registry.deleteManagedSession(s2),
 			(error) => {
 				assert.match(
 					error.message,
@@ -1702,7 +1702,7 @@ test("deleteSession retains the transcript after a physical failure and succeeds
 		fsPromises.rm = originalRm;
 		syncBuiltinESMExports();
 	}
-	await registry.deleteSession(s2);
+	await registry.deleteManagedSession(s2);
 	assert.equal(
 		existsSync(env.located.get(s2)),
 		false,
@@ -1768,7 +1768,7 @@ test("deleteSession on a live session flushes and detaches before deleting the c
 		async delete(id) { order.push(`delete:${id}`); return originalTable().delete(id); },
 	});
 	const registry = await mountWorkspaceRegistry(env);
-	await registry.deleteSession(sLive);
+	await registry.deleteManagedSession(sLive);
 	assert.deepEqual(env.sessions.flushed, [sLive]);
 	assert.deepEqual(env.sessions.detached, [sLive]);
 	assert.deepEqual(order, ["flush", "disposed", `delete:${sLive}`]);
@@ -1793,7 +1793,7 @@ test("deleteSession on a live session succeeds even if flush throws SessionForma
 		throw corruptError;
 	};
 	const registry = await mountWorkspaceRegistry(env);
-	const res = await registry.deleteSession(sLive);
+	const res = await registry.deleteManagedSession(sLive);
 	assert.deepEqual(res, { deleted: true });
 	assert.deepEqual(env.sessions.detached, [sLive]);
 	assert.deepEqual(env.table.get(A).sessionIds, [s1]);
@@ -1824,7 +1824,7 @@ test("deleteSession on a dynamically created live session caches header and succ
 	};
 
 	assert.equal(registry.headers.has(sLive), false, "headers initially does not have sLive");
-	const res = await registry.deleteSession(sLive);
+	const res = await registry.deleteManagedSession(sLive);
 	assert.deepEqual(res, { deleted: true });
 	assert.deepEqual(env.sessions.detached, [sLive]);
 	assert.deepEqual(env.table.get(A).sessionIds, [s1]);
@@ -1847,7 +1847,7 @@ test("deleteSession cascades to SUBAGENT children (origin = subagent) but never 
 		workspaces: { [A]: workspace("D:\\proj-a", [s4, s5, s2]) },
 	});
 	const registry = await mountWorkspaceRegistry(env);
-	await registry.deleteSession(s4);
+	await registry.deleteManagedSession(s4);
 	assert.deepEqual(
 		env.cacheCalls.deleted.sort(),
 		[s4, s5].sort(),
@@ -1941,7 +1941,7 @@ test("deleteSession cascades to side chats (origin = side, isSeeded = true, dele
 	};
 
 	const registry = await mountWorkspaceRegistry(env);
-	await registry.deleteSession(sMain);
+	await registry.deleteManagedSession(sMain);
 
 	assert.deepEqual(
 		env.cacheCalls.deleted.sort(),
@@ -2086,18 +2086,18 @@ test("deleteSession 对自环与互环 parentSession 头保持有限步完成且
 		return origDeleteCore(...args);
 	};
 
-	await registry.deleteSession(sSelf);
+	await registry.deleteManagedSession(sSelf);
 	assert.equal(existsSync(env.located.get(sSelf)), false, "自环会话应正常删除");
 	assert.equal(coreCalls, 1, "自环只应执行一次 deleteSessionCore");
 
 	coreCalls = 0;
-	await registry.deleteSession(sA);
+	await registry.deleteManagedSession(sA);
 	assert.equal(existsSync(env.located.get(sA)), false, "互环 A 应正常删除");
 	assert.equal(existsSync(env.located.get(sB)), false, "互环 B 应正常级联删除");
 	assert.equal(coreCalls, 2, "互环 A↔B 只应各自执行一次 deleteSessionCore");
 
 	// 确认 enqueueOperation 操作队列未卡死，后续删除仍可正常执行
-	await registry.deleteSession(sAfter);
+	await registry.deleteManagedSession(sAfter);
 	assert.equal(existsSync(env.located.get(sAfter)), false, "环删除后队列后续操作应正常执行");
 });
 
@@ -2313,7 +2313,7 @@ test("deleteSession removes current index entries without blocking later host re
 		archived: [s2],
 	});
 	const registry = await mountWorkspaceRegistry(env);
-	await registry.deleteSession(s2);
+	await registry.deleteManagedSession(s2);
 	env.persistence.headers = env.persistence.headers.filter((item) => item.id !== s2);
 	assert.equal(registry.headers.has(s2), false, "成功删除后移除当前头部索引");
 	await assert.rejects(registry.archiveSession(s2), (error) =>
@@ -2323,7 +2323,7 @@ test("deleteSession removes current index entries without blocking later host re
 		false,
 		"deleted session must not re-enter the archive set",
 	);
-	assert.deepEqual(await registry.deleteSession(s2), { deleted: true });
+	assert.deepEqual(await registry.deleteManagedSession(s2), { deleted: true });
 	// deletion forgets the current in-memory header; later host indexing is not blocked.
 	assert.equal(await registry.sessionKnown(sUnknown), false);
 	await registry.indexHeaders([header(s2, cwdA)]);
@@ -2342,9 +2342,14 @@ test("markRemoteMethod registers single and batch archive methods on the service
 		methods.includes("unarchiveSession"),
 		"unarchiveSession must be marked Remote",
 	);
-	assert.ok(
+	assert.equal(
 		methods.includes("deleteSession"),
-		"deleteSession must be marked Remote",
+		false,
+		"deleteSession must not be marked Remote by plugin",
+	);
+	assert.ok(
+		methods.includes("deleteManagedSession"),
+		"deleteManagedSession must be marked Remote",
 	);
 	assert.ok(
 		methods.includes("deleteArchivedSessions"),
@@ -2365,8 +2370,8 @@ test("级联删除对已删除的子代理工件保持幂等", async () => {
 		workspaces: { [A]: workspace("D:\\proj-a", [s4, s5]) },
 	});
 	const registry = await mountWorkspaceRegistry(env);
-	await registry.deleteSession(s5);
-	await registry.deleteSession(s4);
+	await registry.deleteManagedSession(s5);
+	await registry.deleteManagedSession(s4);
 	assert.equal(existsSync(env.located.get(s4)), false);
 	assert.equal(existsSync(env.located.get(s5)), false);
 	assert.equal(registry.headers.has(s4), false);
@@ -2396,7 +2401,7 @@ test("typert gateway SRC: claims + dispatch single and batch archive methods end
 	await tick(); // ctx.inject registers the interceptor asynchronously
 	assert.ok(captured, "gateway must register a /api interceptor");
 	assert.ok(
-		env.ctx.get("typert").local.get("workspaceRegistry/deleteSession") !==
+		env.ctx.get("typert").local.get("workspaceRegistry/deleteManagedSession") !==
 			undefined,
 		"late typert still receives the host contribution",
 	);
@@ -2427,7 +2432,8 @@ test("typert gateway SRC: claims + dispatch single and batch archive methods end
     assert.equal(invalidSearch.ok, false);
     // SRC claims for the new endpoints
 	assert.equal(captured.matches("workspaceRegistry/unarchiveSession"), true);
-	assert.equal(captured.matches("workspaceRegistry/deleteSession"), true);
+	assert.equal(captured.matches("workspaceRegistry/deleteManagedSession"), true);
+	assert.equal(captured.matches("workspaceRegistry/deleteSession"), false);
 	assert.equal(
 		captured.matches("workspaceRegistry/deleteArchivedSessions"),
 		true,
@@ -2457,8 +2463,8 @@ test("typert gateway SRC: claims + dispatch single and batch archive methods end
 	assert.deepEqual(deleteBatch.value.requestedSessionIds, [s1, s2]);
 	assert.deepEqual(deleteBatch.value.deletedSessionIds, [s1, s2]);
 	assert.deepEqual(deleteBatch.value.failures, []);
-	// dispatch: deleteSession
-	const del = await gatewayCall(captured.handler, "workspaceRegistry/deleteSession", { sessionId: s3 });
+	// dispatch: deleteManagedSession
+	const del = await gatewayCall(captured.handler, "workspaceRegistry/deleteManagedSession", { sessionId: s3 });
 	assert.equal(del.ok, true);
 	assert.deepEqual(del.value, { deleted: true });
 	assert.deepEqual(env.table.get(B).sessionIds, []);
@@ -2468,7 +2474,7 @@ test("typert gateway SRC: claims + dispatch single and batch archive methods end
 		"transcript dir removed via gateway dispatch",
 	);
 	// dispatch: unknown session is cleaned without failing the rpc
-	const unknown = await gatewayCall(captured.handler, "workspaceRegistry/deleteSession", { sessionId: sUnknown });
+	const unknown = await gatewayCall(captured.handler, "workspaceRegistry/deleteManagedSession", { sessionId: sUnknown });
 	assert.equal(unknown.ok, true);
 	assert.deepEqual(unknown.value, { deleted: true });
 	// dispatch: missing args is rejected
@@ -2477,7 +2483,7 @@ test("typert gateway SRC: claims + dispatch single and batch archive methods end
 });
 
 // 生产环境 404：网关优先认 typert.local。Host 必须在 typert 就绪后写入严格描述符。
-test("typert local contribution registers deleteSession before SRC discovery", async () => {
+test("typert local contribution registers deleteManagedSession before SRC discovery", async () => {
 	const env = buildRoot({
 		headers: [header(s1, cwdA), header(s2, cwdA), header(s3, cwdB)],
 		workspaces: {
@@ -2489,8 +2495,13 @@ test("typert local contribution registers deleteSession before SRC discovery", a
 	await mountWorkspaceRegistry(env);
 	const local = env.ctx.get("typert").local;
 	assert.ok(
-		local.get("workspaceRegistry/deleteSession") !== undefined,
-		"host must register workspaceRegistry/deleteSession on typert.local",
+		local.get("workspaceRegistry/deleteManagedSession") !== undefined,
+		"host must register workspaceRegistry/deleteManagedSession on typert.local",
+	);
+	assert.equal(
+		local.get("workspaceRegistry/deleteSession"),
+		undefined,
+		"host must not register workspaceRegistry/deleteSession on typert.local",
 	);
 	assert.ok(
 		local.get("workspaceRegistry/unarchiveSession") !== undefined,
@@ -2505,17 +2516,17 @@ test("typert local contribution registers deleteSession before SRC discovery", a
 		"host must register workspaceRegistry/archivedSessionMetadata on typert.local",
 	);
 	assert.equal(
-		local.get("workspaceRegistry/deleteSession").service,
+		local.get("workspaceRegistry/deleteManagedSession").service,
 		"workspaceRegistry",
 	);
 	assert.equal(
-		local.get("workspaceRegistry/deleteSession").method,
-		"deleteSession",
+		local.get("workspaceRegistry/deleteManagedSession").method,
+		"deleteManagedSession",
 	);
-	const deleteSession = local.get("workspaceRegistry/deleteSession");
-	assert.equal(typeof deleteSession.parameters[0].codec.create, "function");
-	assert.equal(typeof deleteSession.result.create, "function");
-	assert.equal(deleteSession.parameters[0].codec.create(), deleteSession.parameters[0].codec.schema);
+	const deleteManagedSession = local.get("workspaceRegistry/deleteManagedSession");
+	assert.equal(typeof deleteManagedSession.parameters[0].codec.create, "function");
+	assert.equal(typeof deleteManagedSession.result.create, "function");
+	assert.equal(deleteManagedSession.parameters[0].codec.create(), deleteManagedSession.parameters[0].codec.schema);
 });
 test("legacy workspaceRegistry API surface is intact", async () => {
 	const env = buildRoot({
@@ -2650,7 +2661,7 @@ test("deleteSession and unknown archived cleanup remove sessionId from pinnedSes
 	env.global.pinnedSessionIds = [s1, sUnknown, s2];
 	const registry = await mountWorkspaceRegistry(env);
 
-	await registry.deleteSession(s1);
+	await registry.deleteManagedSession(s1);
 	assert.deepEqual(env.global.pinnedSessionIds, [sUnknown, s2], "删除未归档置顶会话时必须移除 pinnedSessionIds");
 
 	await registry.deleteArchivedSessions({ scope: "all" });
@@ -2663,7 +2674,7 @@ test("deleteSession and unknown archived cleanup remove sessionId from pinnedSes
 	});
 	delete legacy.global.pinnedSessionIds;
 	const legacyRegistry = await mountWorkspaceRegistry(legacy);
-	assert.deepEqual(await legacyRegistry.deleteSession(s2), { deleted: true });
+	assert.deepEqual(await legacyRegistry.deleteManagedSession(s2), { deleted: true });
 	assert.equal("pinnedSessionIds" in legacy.global, false, "旧状态缺少 pinnedSessionIds 时不得破坏兼容");
 });
 
@@ -3222,4 +3233,213 @@ test("多工作区共享同一主目录时 restoreWorkspaceHistory 与 collectWo
 	assert.equal(res.created, false);
 	assert.equal(res.workspaceId, A);
 	assert.deepEqual(res.restoredSessionIds, [s1]);
+});
+
+test("Issue #158: deleteManagedSession 在具备完整新版契约时委托宿主 deleteSession（原型 getter、无死锁、补清 spill、不重复发事件、非数组防崩、透传错误）", async () => {
+	const s1 = SID(711);
+	const child1 = SID(712);
+	const side1 = SID(713);
+	const sUnknown = SID(714);
+	const env = buildRoot({
+		headers: [header(s1, cwdA), header(child1, cwdA), header(side1, cwdA)],
+		workspaces: { [A]: workspace("D:\\proj-a", [s1]) },
+		archived: [s1, sUnknown],
+	});
+	env.persistence.capabilities = () => ({ delete: true });
+	env.persistence.reserveDeletion = async () => ({ delete: async () => {}, release: async () => {} });
+	const registry = await mountWorkspaceRegistry(env);
+	// 验证子类没有覆盖父类 deleteSession
+	assert.equal(Object.hasOwn(ArchiveWorkspaceRegistry.prototype, "deleteSession"), false);
+	// W6：将 canDeleteSessions 定义在原型链上（与真实 dsh-workspace@0.4.1-alpha.2 一致）
+	const hostProto = Object.create(Object.getPrototypeOf(registry));
+	Object.defineProperty(hostProto, "canDeleteSessions", {
+		configurable: true,
+		get() {
+			return env.persistence.capabilities().delete;
+		},
+	});
+	Object.setPrototypeOf(registry, hostProto);
+	assert.equal(Object.hasOwn(registry, "canDeleteSessions"), false);
+	const delegatedCalls = [];
+	const cleanedSpills = [];
+	const removedEvents = [];
+	const warnings = [];
+	env.ctx.logger.warn = (msg) => warnings.push(String(msg));
+	env.ctx.on("api-session/removed", (id) => removedEvents.push(id));
+	registry.cleanSpill = async (id) => {
+		cleanedSpills.push(id);
+	};
+	registry.deleteSession = async function (id) {
+		delegatedCalls.push(id);
+		// 关键防死锁断言：宿主内部会调用 this.enqueueOperation，若外层已套锁必定死锁
+		return this.enqueueOperation(async () => [id, child1, side1]);
+	};
+
+	const result = await registry.deleteManagedSession(s1);
+	assert.deepEqual(result, { deleted: true });
+	assert.deepEqual(delegatedCalls, [s1]);
+	assert.deepEqual(cleanedSpills, [s1, child1, side1], "必须对宿主返回的每个级联 ID 补做 cleanSpill");
+	assert.deepEqual(env.cacheCalls.deleted, [s1, child1, side1], "委托宿主删除后必须同步 await 删除投影缓存行");
+	assert.deepEqual(removedEvents, [], "委托宿主删除时不得自行重复 emit api-session/removed");
+
+	// P3-1：宿主物理删除成功后，若读取 sessionProjectionCache 抛出代理异常，仍须完成 spill 清理并返回成功
+	cleanedSpills.length = 0;
+	warnings.length = 0;
+	const origCtxDesc = Object.getOwnPropertyDescriptor(registry, "ctx");
+	const origCtx = registry.ctx;
+	const throwingCtx = new Proxy(origCtx, {
+		get(target, prop, receiver) {
+			if (prop === "get") {
+				return (name) => {
+					if (name === "sessionProjectionCache") throw new Error("cordis proxy disposed");
+					return target.get(name);
+				};
+			}
+			return Reflect.get(target, prop, receiver);
+		},
+	});
+	Object.defineProperty(registry, "ctx", { configurable: true, writable: true, value: throwingCtx });
+	try {
+		assert.deepEqual(await registry.deleteManagedSession(s1), { deleted: true });
+		assert.deepEqual(cleanedSpills, [s1, child1, side1], "projCache 读取抛错时不得跳过 spill 清理");
+		assert.equal(warnings.length, 1);
+		assert.match(warnings[0], /projection cache/i);
+	} finally {
+		if (origCtxDesc) Object.defineProperty(registry, "ctx", origCtxDesc);
+		else delete registry.ctx;
+	}
+
+	// P3-2：宿主返回空数组（如 precondition 拒绝）时不清理 spill、不告警
+	cleanedSpills.length = 0;
+	warnings.length = 0;
+	registry.deleteSession = async () => [];
+	assert.deepEqual(await registry.deleteManagedSession(s1), { deleted: true });
+	assert.deepEqual(cleanedSpills, []);
+	assert.deepEqual(warnings, []);
+
+	// P3-2：宿主返回字符串或普通对象时不按字符迭代、不抛 TypeError，记警告并按 [sessionId] 兜底清理
+	for (const badReturn of ["abc", { deleted: true }]) {
+		cleanedSpills.length = 0;
+		warnings.length = 0;
+		registry.deleteSession = async () => badReturn;
+		assert.deepEqual(await registry.deleteManagedSession(s1), { deleted: true });
+		assert.deepEqual(cleanedSpills, [s1]);
+		assert.equal(warnings.length, 1);
+		assert.match(warnings[0], /non-array/);
+	}
+
+	// 未知会话：直接清残留并返回 { deleted: true }，不调宿主 deleteSession
+	delegatedCalls.length = 0;
+	cleanedSpills.length = 0;
+	const unknownRes = await registry.deleteManagedSession(sUnknown);
+	assert.deepEqual(unknownRes, { deleted: true });
+	assert.deepEqual(delegatedCalls, []);
+	assert.deepEqual(cleanedSpills, [sUnknown]);
+	assert.equal(env.global.archivedSessionIds.includes(sUnknown), false);
+
+	// 释放期间变为未知（宿主抛 WorkspaceUnknownSessionError）：清残留并返回 { deleted: true }
+	registry.deleteSession = async () => {
+		const err = new Error("gone during release");
+		err.name = "WorkspaceUnknownSessionError";
+		throw err;
+	};
+	assert.deepEqual(await registry.deleteManagedSession(s1), { deleted: true });
+	assert.equal(env.global.archivedSessionIds.includes(s1), false);
+
+	// 宿主拒绝错误原样透传
+	env.global.archivedSessionIds = [s1];
+	for (const errName of [
+		"WorkspaceSessionDeleteOriginError",
+		"WorkspaceSessionDeleteUnsupportedError",
+		"WorkspaceSessionReleaseTimeoutError",
+		"SessionAlreadyOwnedError",
+	]) {
+		const expected = new Error(`denied by ${errName}`);
+		expected.name = errName;
+		registry.deleteSession = async () => { throw expected; };
+		await assert.rejects(() => registry.deleteManagedSession(s1), (err) => err === expected);
+	}
+});
+
+test("Issue #158: 原型有 canDeleteSessions 但缺少 persistence.capabilities 或 reserveDeletion 时回退 deleteSessionCore", async () => {
+	for (const missing of ["capabilities", "reserveDeletion"]) {
+		const s1 = SID(missing === "capabilities" ? 731 : 732);
+		const env = buildRoot({
+			headers: [header(s1, cwdA)],
+			workspaces: { [A]: workspace("D:\\proj-a", [s1]) },
+			archived: [s1],
+		});
+		if (missing === "capabilities") {
+			delete env.persistence.capabilities;
+			env.persistence.reserveDeletion = async () => ({ delete: async () => {}, release: async () => {} });
+		} else {
+			env.persistence.capabilities = () => ({ delete: true });
+			delete env.persistence.reserveDeletion;
+		}
+		const registry = await mountWorkspaceRegistry(env);
+		const hostProto = Object.create(Object.getPrototypeOf(registry));
+		Object.defineProperty(hostProto, "canDeleteSessions", {
+			configurable: true,
+			get: () => true,
+		});
+		Object.setPrototypeOf(registry, hostProto);
+		let hostCalled = false;
+		registry.deleteSession = async () => { hostCalled = true; return [s1]; };
+		const removedEvents = [];
+		env.ctx.on("api-session/removed", (id) => removedEvents.push(id));
+
+		assert.deepEqual(await registry.deleteManagedSession(s1), { deleted: true });
+		assert.equal(hostCalled, false, `缺少 persistence.${missing} 时不得委托宿主 deleteSession`);
+		assert.equal(existsSync(env.located.get(s1)), false);
+		assert.deepEqual(removedEvents, [s1]);
+	}
+});
+
+test("Issue #158: 0.4.0-rc.2/0.4.1-alpha.1（有 deleteSession 但无 canDeleteSessions）回退 deleteSessionCore 并遵守 capabilities().delete === false", async () => {
+	const s1 = SID(721);
+	const sUnknown = SID(722);
+	const env = buildRoot({
+		headers: [header(s1, cwdA)],
+		workspaces: { [A]: workspace("D:\\proj-a", [s1]) },
+		archived: [s1, sUnknown],
+	});
+	let canDelete = true;
+	env.persistence.capabilities = () => ({ delete: canDelete });
+	env.persistence.reserveDeletion = async () => ({ delete: async () => {}, release: async () => {} });
+	const registry = await mountWorkspaceRegistry(env);
+	// 确保无 canDeleteSessions 属性（模拟 0.4.0-rc.2 / 0.4.1-alpha.1；在 0.4.1-alpha.2 宿主上临时摘除原型 getter）
+	const hostProto = Object.getPrototypeOf(Object.getPrototypeOf(registry));
+	const originalCanDeleteDesc = Object.getOwnPropertyDescriptor(hostProto, "canDeleteSessions");
+	const registryProto = Object.getPrototypeOf(registry);
+	const ownProtoCanDeleteDesc = Object.getOwnPropertyDescriptor(registryProto, "canDeleteSessions");
+	try {
+		if (originalCanDeleteDesc) delete hostProto.canDeleteSessions;
+		if (ownProtoCanDeleteDesc) delete registryProto.canDeleteSessions;
+		assert.equal("canDeleteSessions" in registry, false);
+		let hostCalled = false;
+		registry.deleteSession = async () => { hostCalled = true; return [s1]; };
+		const removedEvents = [];
+		env.ctx.on("api-session/removed", (id) => removedEvents.push(id));
+
+		// 当 backend 明确声明不支持删除时，未知会话仍清残留，已知会话拒绝且不绕过强删
+		canDelete = false;
+		assert.deepEqual(await registry.deleteManagedSession(sUnknown), { deleted: true });
+		assert.equal(env.global.archivedSessionIds.includes(sUnknown), false);
+		await assert.rejects(
+			() => registry.deleteManagedSession(s1),
+			(err) => err.name === "WorkspaceSessionDeleteUnsupportedError",
+		);
+		assert.equal(existsSync(env.located.get(s1)), true, "不支持删除时不得删除磁盘转录");
+
+		// 允许删除但缺少 canDeleteSessions：不委托宿主（防止旧 projcache 漏删），走 deleteSessionCore 并 emit api-session/removed
+		canDelete = true;
+		assert.deepEqual(await registry.deleteManagedSession(s1), { deleted: true });
+		assert.equal(hostCalled, false);
+		assert.equal(existsSync(env.located.get(s1)), false);
+		assert.deepEqual(env.cacheCalls.deleted, [sUnknown, s1]);
+		assert.deepEqual(removedEvents, [s1]);
+	} finally {
+		if (ownProtoCanDeleteDesc) Object.defineProperty(registryProto, "canDeleteSessions", ownProtoCanDeleteDesc);
+		if (originalCanDeleteDesc) Object.defineProperty(hostProto, "canDeleteSessions", originalCanDeleteDesc);
+	}
 });

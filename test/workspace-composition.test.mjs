@@ -87,6 +87,7 @@ test("真实官方导航监听器：显式查看归档不再被清空，切换�
     });
     return {
       sessionId: id,
+      binding: { session: { subscribe: () => () => {} } },
       release() {
         const next = list.getSnapshot();
         const row = next.byId[id];
@@ -117,7 +118,7 @@ test("真实官方导航监听器：显式查看归档不再被清空，切换�
     subagentAddress() {},
     refreshSubagents() {}
   };
-  const workspaces = { list: observable({ phase: "ready", items: [], archivedSessionIds: ["old"] }) };
+  const workspaces = { list: observable({ phase: "ready", items: [], archivedSessionIds: ["old"], deletingSessionIds: [] }) };
   root.provide("sessions", sessions); root.provide("workspaces", workspaces);
   root.provide("remote", {});
   root.provide("remote.directoryPicker", {}); root.provide("connection", {}); root.provide("typert", {});
@@ -189,7 +190,7 @@ for (const archiveFirst of [false, true]) test(`官方选择器和导航保持�
 		retain(id) {
 			const sessionId = typeof id === "string" ? id : id.sessionId;
 			opened.push(sessionId);
-			return { sessionId, release() {} };
+			return { sessionId, binding: { session: { subscribe: () => () => {} } }, release() {} };
 		},
 		subagentAddress() {},
 		refreshSubagents() {}
